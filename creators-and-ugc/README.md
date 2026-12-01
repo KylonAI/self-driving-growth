@@ -42,7 +42,7 @@ Prompts: daily discovery, first email, second email and last nudge, counter-offe
 | `channel-precheck.ts` | Dry run on a real deal desk with real public data, writing nothing (Shorts left out by length) | Checked 5 new candidates: 4 passed (one with doubts), 1 failed at 149 views per like |
 | Pre-check verdict | Throwaway unit checks of the verdict rules during packaging (not shipped in the repo) | 6 of 6, including likes that do not move with views |
 | `follow-ups-and-todo.ts` | Dry run on a real deal desk, writing nothing | Card prepared: 7 replies waiting, 1 price call; no follow-ups due (102 creators waiting on a reply, all emailed in the last 2 days or with no logged email); nothing posted |
-| Follow-up rules | Throwaway unit checks of what is due when, counted from logged emails (not shipped in the repo) | 12 of 12 |
+| Follow-up rules | Throwaway unit checks of what is due when, counted from logged emails (not shipped in the repo) | 13 of 13 |
 | `reply-sync.ts` | Dry runs on a real Gmail mailbox (counts only), writing nothing | Read 662 messages over 14 days and 125 over the default 3, none from a creator on that desk, nothing logged |
 | Reply reader | The model reading five made-up replies (throwaway script, not shipped) | 5 of 5: quotes in USD and EUR, a question, a decline, an out-of-office |
 | Not tested | A real creator reply going through `reply-sync.ts` end to end (the mailbox tested had none); the paid hourly-views check (described, not packaged); the seven prompts have not been run from this package | |

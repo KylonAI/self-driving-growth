@@ -240,7 +240,8 @@ for (const m of inbox.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.inte
       await save({ lease_until: Date.now() + 25 * 60_000 });
     }
     // Step 3: last contact, quote and thread link on the creator (repeating it is harmless).
-    const patch: Record<string, unknown> = { last_contacted: day };
+    const patch: Record<string, unknown> = {};
+    if (!creator.last_contacted || String(creator.last_contacted).slice(0, 10) < day) patch.last_contacted = day; // only ever forward
     if (usd != null) patch.quote_usd = usd;
     if (!creator.thread_url && root) patch.thread_url = `/workspaces/${WS}/rooms/${ROOM}/threads/${root}`;
     await desk('PATCH', `/api/creators/${creator.id}`, { data: patch });

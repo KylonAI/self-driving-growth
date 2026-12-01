@@ -173,7 +173,7 @@ function dueFor(c: any, sent: string[]): { kind: 'second_email' | 'last_nudge' |
     const sinceFirst = daysSince(sent[0])!;
     if (sinceFirst <= STALE_DAYS) {
       if (sent.length === 1 && sinceFirst >= SECOND_EMAIL_DAYS) return { kind: 'second_email', why: `${sinceFirst} days since the first email, no reply` };
-      if (sent.length === 2 && sinceFirst >= THIRD_EMAIL_DAYS) return { kind: 'last_nudge', why: `two emails over ${sinceFirst} days, no reply` };
+      if (sent.length === 2 && sinceFirst >= THIRD_EMAIL_DAYS && daysSince(sent[1])! >= THIRD_EMAIL_DAYS - SECOND_EMAIL_DAYS) return { kind: 'last_nudge', why: `two emails over ${sinceFirst} days, no reply` };
     }
   }
   if (c.stage === 'quoted' && Number(c.round_no ?? 0) >= 3) return { kind: 'price_call', why: `three counter rounds without a deal` };
