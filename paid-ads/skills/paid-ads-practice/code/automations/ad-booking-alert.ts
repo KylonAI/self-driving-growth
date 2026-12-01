@@ -144,6 +144,9 @@ const POSTHOG_KEY_ENV = '__POSTHOG_KEY_ENV__'; // e.g. 'POSTHOG_PERSONAL_API_KEY
 const TEAM_EMAIL_DOMAINS: string[] = __TEAM_EMAIL_DOMAINS__; // e.g. ['northwind.example']: the team's own bookings are skipped
 // Prefixes of touch properties your site writes onto events (ft_utm_source, lt_gclid); read from the booking event itself.
 const TOUCH_PREFIXES: string[] = __TOUCH_PREFIXES__; // e.g. ['ft_', 'lt_'] or []
+// Names after a prefix that hold the time of that touch (ISO text or epoch seconds or ms), first non-empty wins, e.g.
+// ft_first_seen_at, lt_touch_at. A touch with no time counts only when the person was first seen within the lookback.
+const TOUCH_TIME_FIELDS = ['first_seen_at', 'touch_at', 'timestamp'];
 const REPORT_TIMEZONE = '__REPORT_TIMEZONE__'; // e.g. 'America/New_York' or 'UTC'
 const MENTION = '__MENTION__'; // e.g. '@Dana' to tag the person who takes the call; '' tags nobody
 // Personal data: off by default. When true, the alert shows the booker's first name and company, nothing else.
@@ -152,12 +155,12 @@ const NAME_PROPERTY = 'name'; // analytics person property holding the name (onl
 const COMPANY_PROPERTY = 'company'; // analytics person property, or the Cal.com booking field, holding the company
 
 const PAID_MEDIUMS = ['cpc', 'ppc', 'paid', 'paidsearch', 'paid_search', 'paid_social', 'paidsocial', 'cpm', 'cpv', 'display'];
-// Click ids that mark an ad click. fbclid is also added to some unpaid Facebook links; drop it if that is noisy for you.
+// Click ids that mark an ad click. Facebook adds fbclid to organic (unpaid) links too; drop it if that is noisy for you.
 const CLICK_IDS = ['gclid', 'gbraid', 'wbraid', 'fbclid', 'msclkid', 'ttclid', 'li_fat_id', 'twclid', 'dclid'];
-const TOUCH_LOOKBACK_DAYS = 90; // ad clicks older than this before the booking are not looked for
+const TOUCH_LOOKBACK_DAYS = 90; // ad touches older than this before the booking (page views, first touch, event touches) do not count
 const FIRST_RUN_LOOKBACK_HOURS = 24; // on the first run, bookings from this far back are checked
 const OVERLAP_MS = 2 * 3600_000; // each run re-reads this much before the last run, for late events; seen ids dedupe
-const MAX_BOOKINGS_PER_RUN = 30;
+const MAX_BOOKINGS_PER_RUN = 30; // oldest first; when more wait, the next run starts after the last one handled
 const MAX_ALERTS_SHOWN = 5;
 const SAME_PERSON_MS = 6 * 3600_000; // a second booking event from the same person within this time is the same booking
 const FAIL_ALERT_STREAK = 4; // runs in a row that failed before one notice is posted
@@ -190,56 +193,78 @@ const firstName = (n: string) => short(n.split(/\s+/)[0] ?? '', 30);
 
 type Touch = { at: number | null; host: string; path: string; source: string; medium: string; campaign: string; content: string; term: string; clickId: string };
 type Booking = { id: string; pid: string; bookedAt: number; meetingAt: number | null; where: string; name: string; company: string; eventTouches: Touch[] };
+// A read: the bookings, how many rows came back, and whether the read hit its cap (then lastAt is the newest row read).
+type Read = { list: Booking[]; read: number; capped: boolean; lastAt: number | null };
 
-const TOUCH_FIELDS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'landing_path', ...CLICK_IDS];
-/** Booking events in product analytics since `sinceMs`; the booking id is the event's own id. */
-async function bookingsFromAnalytics(sinceMs: number): Promise<{ list: Booking[]; read: number }> {
+/** A touch time given as ISO text or epoch seconds or ms, or null. */
+const touchTime = (v: string): number | null => {
+  if (!v) return null;
+  const n = Number(v);
+  const ms = Number.isFinite(n) ? (n > 1e12 ? n : n > 1e9 ? n * 1000 : NaN) : Date.parse(v);
+  return Number.isFinite(ms) ? ms : null;
+};
+/** A path with the query string and fragment removed and segments that look like an email or a long number masked. */
+const maskPath = (p: string) => p.split(/[?#]/)[0].split('/').map((seg) => {
+  let d = seg; try { d = decodeURIComponent(seg); } catch { /* keep as is */ }
+  return d.includes('@') || /\d{5,}/.test(d) || d.length >= 32 ? ':id' : seg;
+}).join('/');
+
+const TOUCH_FIELDS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'landing_path', ...CLICK_IDS, ...TOUCH_TIME_FIELDS];
+/** Booking events in product analytics since `sinceMs` (inclusive), oldest first; the booking id is the event's own id. */
+async function bookingsFromAnalytics(sinceMs: number): Promise<Read> {
   const team = TEAM_EMAIL_DOMAINS.map((d) => `not (ifNull(person.properties.email, '') ilike '%@${safe(d)}')`).join(' and ') || '1';
   const who = SHOW_FIRST_NAME_AND_COMPANY ? `toString(person.properties.${safe(NAME_PROPERTY)}), toString(person.properties.${safe(COMPANY_PROPERTY)})` : `'', ''`;
   const tp = TOUCH_PREFIXES.flatMap((p) => TOUCH_FIELDS.map((f) => `toString(properties.${safe(p + f)})`));
   const rows = await hogql(`select toString(uuid), toString(person_id), toUnixTimestamp64Milli(timestamp), toString(properties.$pathname), ${who}${tp.length ? ', ' + tp.join(', ') : ''}
-    from events where event in (${BOOKING_EVENTS.map(sqlStr).join(', ')}) and timestamp > toDateTime('${utc(sinceMs)}', 'UTC') and ${team}
+    from events where event in (${BOOKING_EVENTS.map(sqlStr).join(', ')}) and timestamp >= toDateTime('${utc(sinceMs)}', 'UTC') and ${team}
     order by timestamp limit ${MAX_BOOKINGS_PER_RUN * 2}`);
   const list = rows.map((r): Booking => {
     const eventTouches = TOUCH_PREFIXES.map((_, k) => {
       const v = (f: string) => str(r[6 + k * TOUCH_FIELDS.length + TOUCH_FIELDS.indexOf(f)]);
       const lp = v('landing_path');
-      return { at: null, host: '', path: lp, source: v('utm_source'), medium: v('utm_medium').toLowerCase(), campaign: v('utm_campaign'), content: v('utm_content'), term: v('utm_term'), clickId: CLICK_IDS.find((c) => v(c)) ?? '' };
+      const at = TOUCH_TIME_FIELDS.map((f) => touchTime(v(f))).find((x) => x !== null) ?? null;
+      return { at, host: '', path: lp, source: v('utm_source'), medium: v('utm_medium').toLowerCase(), campaign: v('utm_campaign'), content: v('utm_content'), term: v('utm_term'), clickId: CLICK_IDS.find((c) => v(c)) ?? '' };
     });
-    return { id: str(r[0]), pid: str(r[1]), bookedAt: Number(r[2]), meetingAt: null, where: str(r[3]), name: firstName(str(r[4])), company: short(str(r[5]), 60), eventTouches };
+    return { id: str(r[0]), pid: str(r[1]), bookedAt: Number(r[2]), meetingAt: null, where: maskPath(str(r[3])), name: firstName(str(r[4])), company: short(str(r[5]), 60), eventTouches };
   });
-  return { list, read: rows.length };
+  const capped = rows.length >= MAX_BOOKINGS_PER_RUN * 2;
+  return { list, read: rows.length, capped, lastAt: capped ? Number(rows[rows.length - 1][2]) : null };
 }
 
-/** Bookings created since `sinceMs` from the Cal.com API (v2), matched to analytics people by attendee email.
- *  Emails are only used inside the analytics query; they are never logged or posted. */
-async function bookingsFromCalcom(sinceMs: number): Promise<{ list: Booking[]; read: number }> {
+/** Bookings created since `sinceMs` from the Cal.com API (v2), oldest first, matched to analytics people by attendee
+ *  email. Emails are only used inside the analytics query; they are never logged or posted. The booking title is never
+ *  read into the alert (Cal.com titles carry attendee names): only the event type slug. */
+async function bookingsFromCalcom(sinceMs: number): Promise<Read> {
   const key = (process.env[CALCOM_KEY_ENV] || '').trim();
   if (!key) throw new Error('booking tool key not available in this run');
-  const url = `https://api.cal.com/v2/bookings?sortCreated=desc&take=${MAX_BOOKINGS_PER_RUN}&afterCreatedAt=${encodeURIComponent(new Date(sinceMs).toISOString())}`;
+  const url = `https://api.cal.com/v2/bookings?sortCreated=asc&take=${MAX_BOOKINGS_PER_RUN}&afterCreatedAt=${encodeURIComponent(new Date(sinceMs).toISOString())}`;
   const r = await fetch(url, { headers: { Authorization: 'Bearer ' + key, 'cal-api-version': '2024-08-13' }, signal: AbortSignal.timeout(60_000) });
   if (!r.ok) throw new Error(`booking tool answered ${r.status}`);
   const all: any[] = ((await r.json()) as any)?.data ?? [];
-  const fresh = all.filter((b) => Date.parse(b.createdAt) > sinceMs && !/cancel|reject/i.test(str(b.status)));
+  const capped = all.length >= MAX_BOOKINGS_PER_RUN;
+  const lastAt = capped ? Math.max(...all.map((b) => Date.parse(b.createdAt)).filter(Number.isFinite)) : null;
+  const fresh = all.filter((b) => Date.parse(b.createdAt) >= sinceMs && !/cancel|reject/i.test(str(b.status)));
   const items = fresh.map((b) => {
     const a = (b.attendees ?? []).find((x: any) => str(x.email) && !teamEmail(str(x.email))) ?? null;
     return { b, email: str(a?.email).toLowerCase(), name: str(a?.name) };
   }).filter((x) => /^[^\s@'\\]+@[^\s@'\\]+\.[a-z]{2,}$/i.test(x.email));
-  if (!items.length) return { list: [], read: all.length };
+  if (!items.length) return { list: [], read: all.length, capped, lastAt };
   const rows = await hogql(`select toString(id), lower(toString(properties.email)) from persons where lower(toString(properties.email)) in (${[...new Set(items.map((x) => x.email))].map(sqlStr).join(', ')}) limit 200`);
   const pidOf = new Map(rows.map((x) => [str(x[1]), str(x[0])] as const));
   const list = items.filter((x) => pidOf.has(x.email)).map((x): Booking => ({
     id: str(x.b.uid || x.b.id), pid: pidOf.get(x.email)!, bookedAt: Date.parse(x.b.createdAt), meetingAt: Date.parse(x.b.start) || null,
-    where: short(str(x.b.title), 80), name: SHOW_FIRST_NAME_AND_COMPANY ? firstName(x.name) : '',
+    where: /^[\w-]{1,60}$/.test(str(x.b.eventType?.slug)) ? `event type ${str(x.b.eventType.slug)}` : '', name: SHOW_FIRST_NAME_AND_COMPANY ? firstName(x.name) : '',
     company: SHOW_FIRST_NAME_AND_COMPANY ? short(str(x.b.bookingFieldsResponses?.[COMPANY_PROPERTY]), 60) : '', eventTouches: [],
   }));
-  return { list, read: all.length };
+  return { list, read: all.length, capped, lastAt };
 }
 
-/** Paid page views per person in the lookback, plus each person's initial (first-touch) campaign properties. */
-async function paidTouches(pids: string[]): Promise<Map<string, Touch[]>> {
+type Touches = { views: Map<string, Touch[]>; initial: Map<string, Touch>; firstSeen: Map<string, number> };
+/** Paid page views per person in the lookback, each person's initial (first-touch) campaign properties when paid, and
+ *  when each person was first seen (the time of the initial touch). */
+async function paidTouches(pids: string[]): Promise<Touches> {
   const ids = pids.filter(isUuid).map(sqlStr).join(', ');
-  const out = new Map<string, Touch[]>();
+  const out: Touches = { views: new Map(), initial: new Map(), firstSeen: new Map() };
   if (!ids) return out;
   const paid = `lower(ifNull(toString(properties.utm_medium), '')) in (${PAID_MEDIUMS.map(sqlStr).join(', ')}) or ${CLICK_IDS.map((c) => `ifNull(toString(properties.${c}), '') != ''`).join(' or ')}`;
   const rows = await hogql(`select toString(person_id), toUnixTimestamp64Milli(timestamp), toString(properties.$host), toString(properties.$pathname), toString(properties.utm_source),
@@ -248,16 +273,17 @@ async function paidTouches(pids: string[]): Promise<Map<string, Touch[]>> {
     order by timestamp limit 3000`);
   for (const r of rows) {
     const t: Touch = { at: Number(r[1]), host: str(r[2]), path: str(r[3]), source: str(r[4]), medium: str(r[5]).toLowerCase(), campaign: str(r[6]), content: str(r[7]), term: str(r[8]), clickId: CLICK_IDS.find((_, i) => !!r[9 + i]) ?? '' };
-    out.set(str(r[0]), [...(out.get(str(r[0])) ?? []), t]);
+    out.views.set(str(r[0]), [...(out.views.get(str(r[0])) ?? []), t]);
   }
   const init = await hogql(`select toString(id), toUnixTimestamp(created_at) * 1000, toString(properties.$initial_current_url), toString(properties.$initial_utm_source), toString(properties.$initial_utm_medium),
       toString(properties.$initial_utm_campaign), toString(properties.$initial_utm_content), toString(properties.$initial_utm_term)
     from persons where id in (${ids}) limit 500`);
   for (const r of init) {
     let host = '', path = '', clickId = '';
-    try { const u = new URL(str(r[2])); host = u.hostname; path = u.pathname; clickId = CLICK_IDS.find((c) => u.searchParams.get(c)) ?? ''; } catch { /* no initial URL */ }
+    try { const u = new URL(str(r[2])); host = u.hostname; path = maskPath(u.pathname); clickId = CLICK_IDS.find((c) => u.searchParams.get(c)) ?? ''; } catch { /* no initial URL */ }
     const t: Touch = { at: Number(r[1]) || null, host, path, source: str(r[3]), medium: str(r[4]).toLowerCase(), campaign: str(r[5]), content: str(r[6]), term: str(r[7]), clickId };
-    if (isPaid(t)) out.set('first:' + str(r[0]), [t]);
+    if (t.at !== null) out.firstSeen.set(str(r[0]), t.at);
+    if (isPaid(t)) out.initial.set(str(r[0]), t);
   }
   return out;
 }
@@ -271,18 +297,24 @@ const fmtTime = (ms: number) => new Intl.DateTimeFormat('en-GB', { timeZone: REP
 const span = (ms: number) => { const h = ms / 3600_000; return h < 1 ? `${Math.max(1, Math.round(ms / 60_000))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`; };
 
 type Verdict = { earliest: Touch; latest: Touch; firstWasPaid: boolean };
-/** Paid touches before the booking. The person's initial properties and the first TOUCH_PREFIXES entry are the first
- *  touch; page views and the other prefixes are later touches. Null when no touch was paid. */
-function judge(b: Booking, touches: Map<string, Touch[]>): Verdict | null {
-  const views = (touches.get(b.pid) ?? []).filter((t) => t.at !== null && t.at <= b.bookedAt + 60_000 && t.at >= b.bookedAt - TOUCH_LOOKBACK_DAYS * DAY);
-  const initial = touches.get('first:' + b.pid)?.[0] ?? null;
-  const evFirst = b.eventTouches[0] && isPaid(b.eventTouches[0]) ? b.eventTouches[0] : null;
-  const evLater = b.eventTouches.slice(1).filter(isPaid);
+/** Paid touches in the TOUCH_LOOKBACK_DAYS before the booking. The person's initial properties and the first
+ *  TOUCH_PREFIXES entry are the first touch; page views and the other prefixes are later touches. A touch with its own
+ *  time counts when that time is in the lookback; one without (an event touch with no time field) counts only when the
+ *  person was first seen in the lookback, since no touch comes before that. Null when no touch counts. */
+function judge(b: Booking, touches: Touches): Verdict | null {
+  const lo = b.bookedAt - TOUCH_LOOKBACK_DAYS * DAY, hi = b.bookedAt + 60_000;
+  const seen = touches.firstSeen.get(b.pid) ?? null;
+  const inWindow = (t: Touch) => (t.at !== null ? t.at >= lo && t.at <= hi : seen !== null && seen >= lo);
+  const views = (touches.views.get(b.pid) ?? []).filter((t) => t.at !== null && inWindow(t));
+  const init = touches.initial.get(b.pid) ?? null;
+  const initial = init && inWindow(init) ? init : null;
+  const evFirst = b.eventTouches[0] && isPaid(b.eventTouches[0]) && inWindow(b.eventTouches[0]) ? b.eventTouches[0] : null;
+  const evLater = b.eventTouches.slice(1).filter((t) => isPaid(t) && inWindow(t));
   const firstWasPaid = !!(initial || evFirst);
   const ordered = [initial, evFirst, ...views, ...evLater].filter((t): t is Touch => !!t);
   if (!ordered.length) return null;
-  const timed = ordered.filter((t) => t.at !== null);
-  return { earliest: timed[0] ?? ordered[0], latest: views[views.length - 1] ?? evLater[evLater.length - 1] ?? ordered[ordered.length - 1], firstWasPaid };
+  const timed = ordered.filter((t) => t.at !== null).sort((x, y) => x.at! - y.at!);
+  return { earliest: timed[0] ?? ordered[0], latest: views[views.length - 1] ?? evLater[evLater.length - 1] ?? timed[timed.length - 1] ?? ordered[ordered.length - 1], firstWasPaid };
 }
 
 function alertBlock(b: Booking, v: Verdict): string {
@@ -293,7 +325,7 @@ function alertBlock(b: Booking, v: Verdict): string {
     ad.campaign && `campaign "${clean(ad.campaign)}"`, ad.content && `ad "${clean(ad.content)}"`, ad.term && `term "${clean(ad.term)}"`,
     ad.clickId && `click id ${ad.clickId}`,
   ].filter(Boolean);
-  const lp = [v.earliest, v.latest].find((t) => t.path);
+  const lp = [v.earliest, v.latest].find((t) => t.path && t.host) ?? [v.earliest, v.latest].find((t) => t.path);
   const landing = lp ? (lp.host ? lp.host.replace(/^www\./, '') : '') + lp.path.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '(email)') : '';
   const timing = v.earliest.at !== null
     ? `${span(Math.max(0, b.bookedAt - v.earliest.at))} after the first ad click${v.latest.at !== null && v.latest.at !== v.earliest.at ? `, ${span(Math.max(0, b.bookedAt - v.latest.at))} after the latest` : ''}`
@@ -312,14 +344,21 @@ async function main() {
   const prev: any = (await lastState()) ?? {};
   const seen: string[] = Array.isArray(prev.seen) ? prev.seen : [];
   const recent: Record<string, number> = prev.recentPeople && typeof prev.recentPeople === 'object' ? { ...prev.recentPeople } : {};
-  const sinceMs = typeof prev.cursor === 'number' ? prev.cursor - OVERLAP_MS : NOW.getTime() - FIRST_RUN_LOOKBACK_HOURS * 3600_000;
+  // After a capped run the cursor is the last booking handled and the next read starts exactly there; otherwise it
+  // re-reads OVERLAP_MS before the last run for late events. Seen ids keep the overlap from alerting twice.
+  const sinceMs = typeof prev.cursor === 'number' ? (prev.cursorExact ? prev.cursor : prev.cursor - OVERLAP_MS) : NOW.getTime() - FIRST_RUN_LOOKBACK_HOURS * 3600_000;
 
   let stage = BOOKING_SOURCE === 'calcom' ? 'booking tool (Cal.com)' : 'booking events in product analytics';
-  let read = 0, fresh: Booking[] = [], touches = new Map<string, Touch[]>();
+  let read = 0, fresh: Booking[] = [], touches: Touches = { views: new Map(), initial: new Map(), firstSeen: new Map() };
+  let cursor = NOW.getTime(), cursorExact = false;
   try {
     const got = BOOKING_SOURCE === 'calcom' ? await bookingsFromCalcom(sinceMs) : await bookingsFromAnalytics(sinceMs);
     read = got.read;
-    fresh = got.list.filter((b) => b.id && b.pid && !seen.includes(b.id)).sort((a, b) => a.bookedAt - b.bookedAt).slice(0, MAX_BOOKINGS_PER_RUN);
+    const unseen = got.list.filter((b) => b.id && b.pid && !seen.includes(b.id)).sort((a, b) => a.bookedAt - b.bookedAt);
+    fresh = unseen.slice(0, MAX_BOOKINGS_PER_RUN);
+    // Capped: the cursor moves only to the last booking actually handled (or the last row read), never to now.
+    if (unseen.length > fresh.length) { cursor = fresh[fresh.length - 1].bookedAt; cursorExact = true; }
+    else if (got.capped && got.lastAt !== null && Number.isFinite(got.lastAt)) { cursor = Math.max(got.lastAt, sinceMs); cursorExact = true; }
     stage = 'ad touches in product analytics';
     if (fresh.length) touches = await paidTouches([...new Set(fresh.map((b) => b.pid))]);
   } catch (e) {
@@ -327,7 +366,7 @@ async function main() {
     const streak = (Number(prev.failStreak) || 0) + 1;
     const msg = short((e as any)?.message ?? e, 160);
     console.error(`failed reading ${stage}: ${msg} (streak ${streak})`);
-    if (streak === FAIL_ALERT_STREAK) await post(`Ad booking alert could not read ${stage} for ${streak} runs in a row: ${msg}. No booking is lost; the missed window is read again once it recovers.${MENTION ? ' ' + MENTION : ''}`);
+    if (streak === FAIL_ALERT_STREAK) await post(`Ad booking alert could not read ${stage} for ${streak} runs in a row: ${msg}. The cursor has not moved, so once a read works again it starts where the last good run stopped.${MENTION ? ' ' + MENTION : ''}`);
     await saveState({ ...prev, failStreak: streak, lastError: `${stage}: ${msg}` });
     return;
   }
@@ -341,7 +380,8 @@ async function main() {
     if (!v) { notFromAds++; continue; }
     alerts.push(alertBlock(b, v));
   }
-  console.log(`bookings read ${read}, new ${fresh.length}, from ads ${alerts.length}, not from ads ${notFromAds}, same-person repeats ${duplicates}`);
+  console.log(`bookings read ${read}, new ${fresh.length}, from ads ${alerts.length}, not from ads ${notFromAds}, same-person repeats ${duplicates}` +
+    (cursorExact ? `; more bookings than one run handles, the next run starts at ${new Date(cursor).toISOString()}` : ''));
 
   if (alerts.length) {
     const shown = alerts.slice(0, MAX_ALERTS_SHOWN);
@@ -349,13 +389,14 @@ async function main() {
     await post([
       ...(alerts.length > 1 ? [`**${alerts.length} meetings booked after an ad click**`, ''] : []),
       shown.join('\n\n'),
-      ...(more > 0 ? ['', `And ${more} more since the last check.`] : []),
+      ...(more > 0 ? ['', `And ${more} more booked after an ad click in this check, not shown.`] : []),
+      ...(cursorExact ? ['', `More bookings came in than one check reads (${MAX_BOOKINGS_PER_RUN}); the rest are checked in the next run.`] : []),
       ...(MENTION ? ['', MENTION] : []),
     ].join('\n'));
   }
   const keepAfter = NOW.getTime() - 7 * DAY;
   await saveState({
-    cursor: NOW.getTime(), seen: [...seen, ...fresh.map((b) => b.id)].slice(-500), failStreak: 0, savedAt: NOW.toISOString(),
+    cursor, cursorExact, seen: [...seen, ...fresh.map((b) => b.id)].slice(-500), failStreak: 0, savedAt: NOW.toISOString(),
     recentPeople: Object.fromEntries(Object.entries(recent).filter(([, t]) => t > keepAfter).slice(-500)),
   });
 }

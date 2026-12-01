@@ -129,8 +129,10 @@ async function post(text: string) {
 
 // Google offline conversions: once a day, reads the conversions that matter (signup, purchase, ...) from PostHog,
 // keeps the ones that came from a Google ad click (gclid, gbraid or wbraid captured on the visit), and uploads them to
-// Google Ads as click conversions, so bidding learns from real outcomes. Each conversion has a stable order_id and an
-// entry in this Automation's ledger (state), so it is sent once. Posts one short message when something failed, or a
+// Google Ads as click conversions, so bidding learns from real outcomes. Each conversion has a stable order_id (one per
+// person and action, or one per analytics event for repeatable events) and an entry in this Automation's ledger
+// (state), so it is sent once. What leaves your systems: the click id, the conversion time, value and currency, and,
+// only with SEND_HASHED_EMAIL, the SHA-256 of the normalised email. Posts one short message when something failed, or a
 // daily count if you ask for it. Changes nothing else in the ad account.
 // Schedule: cron "37 12 * * *" (daily). Guide: ../../references/google-offline-conversions.md.
 
@@ -153,12 +155,16 @@ type Conversion = {
   action: string; // conversion action resource name in Google Ads (type: Import, source: clicks)
   label: string; // short name used in messages
   valueProperty?: string; // event property holding the value, e.g. 'amount'
+  valueDivisor?: number; // 100 when the value property is in cents
   defaultValue?: number; // value when the event has none (leave out to use the action's own default)
   currency?: string; // ISO code, e.g. 'USD'
+  // false (default): one conversion per person for this action, so a signup event that fires twice is sent once.
+  // true: one per analytics event, for things a person does more than once (a purchase, a renewal).
+  repeatable?: boolean;
 };
 // PostHog event name -> Google Ads conversion action. Example:
 // { signed_up: { action: 'customers/1234567890/conversionActions/111111111', label: 'Signup' },
-//   subscription_started: { action: 'customers/1234567890/conversionActions/222222222', label: 'Purchase', valueProperty: 'amount', currency: 'USD' } }
+//   payment_succeeded: { action: 'customers/1234567890/conversionActions/222222222', label: 'Purchase', valueProperty: 'amount_cents', valueDivisor: 100, currency: 'USD', repeatable: true } }
 const CONVERSIONS: Record<string, Conversion> = __CONVERSIONS__;
 
 // Enhanced conversions: also send the SHA-256 of the normalised email with gclid conversions. Turn on only after the
@@ -166,9 +172,11 @@ const CONVERSIONS: Record<string, Conversion> = __CONVERSIONS__;
 // allows it. The raw email is never sent or logged.
 const SEND_HASHED_EMAIL = false;
 const EMAIL_PROPERTY = 'email'; // person property holding the email
-// Person property that is true when the person agreed to ad tracking, e.g. 'ad_consent'. When set, people without a
-// true value are skipped and the rest are sent with consent GRANTED. '' sends without a consent signal.
-const CONSENT_PROPERTY = '';
+// Consent: choose this at setup. The person property that is true ('true', '1', 'yes' or 'granted') when the person
+// agreed to ad tracking, e.g. 'ad_consent': people without a true value are skipped and counted, the rest are sent with
+// ad_user_data consent GRANTED. '' is an explicit opt-out of the check (no consent signal is sent): use it only when
+// your privacy policy and the law where your users live let you send without one.
+const CONSENT_PROPERTY = '__CONSENT_PROPERTY__';
 const TEAM_EMAIL_DOMAINS: string[] = __TEAM_EMAIL_DOMAINS__; // your own and test domains to leave out, e.g. ['northwind.example']
 
 const DAILY_COUNT = false; // true: one count message every day; false: a message only when something failed
@@ -180,6 +188,7 @@ const CHUNK = 200; // conversions per upload request (Google allows up to 2000)
 
 // ----- Small helpers -----
 type Entry = { s: 'sent' | 'retry' | 'failed'; n: number; t: string; a: string; e?: string; d: string };
+type UploadFail = { fail: string; stop: boolean };
 type Cand = {
   key: string; label: string; action: string; eventIso: string; clickType: 'gclid' | 'gbraid' | 'wbraid'; clickId: string;
   emailHash: string | null; value: number | null; currency: string | null; consent: boolean;
@@ -212,7 +221,7 @@ const googleTime = (d: Date) => d.toISOString().slice(0, 19).replace('T', ' ') +
 const errText = (e: unknown) => short((e as any)?.message ?? e, 160);
 
 // ----- 1. Read conversions from PostHog (HogQL) -----
-const COLS = ['event', 'ts', 'g', 'gb', 'wb', 'ig', 'igb', 'iwb', 'email', 'pca', 'consent', 'value'];
+const COLS = ['event', 'ts', 'g', 'gb', 'wb', 'ig', 'igb', 'iwb', 'email', 'pca', 'consent', 'value', 'pid', 'uuid'];
 function buildSql(): string {
   const events = Object.keys(CONVERSIONS);
   const props = [EMAIL_PROPERTY, CONSENT_PROPERTY, ...events.map((e) => CONVERSIONS[e].valueProperty ?? '')].filter(Boolean);
@@ -227,7 +236,8 @@ function buildSql(): string {
   return `SELECT event, toString(toTimeZone(timestamp, 'UTC')), toString(properties.gclid), toString(properties.gbraid),
   toString(properties.wbraid), toString(person.properties.$initial_gclid), toString(person.properties.$initial_gbraid),
   toString(person.properties.$initial_wbraid), toString(person.properties.${EMAIL_PROPERTY}),
-  toString(toTimeZone(person.created_at, 'UTC')), ${CONSENT_PROPERTY ? `toString(person.properties.${CONSENT_PROPERTY})` : `''`}, ${valueExpr}
+  toString(toTimeZone(person.created_at, 'UTC')), ${CONSENT_PROPERTY ? `toString(person.properties.${CONSENT_PROPERTY})` : `''`}, ${valueExpr},
+  toString(person_id), toString(uuid)
 FROM events
 WHERE '${nonce}' = '${nonce}' AND event IN (${events.map((e) => `'${e}'`).join(', ')})
   AND timestamp >= now() - INTERVAL ${LOOKBACK_DAYS} DAY
@@ -284,10 +294,15 @@ async function toCandidates(rows: Record<string, string>[], skips: Skips): Promi
     const consent = CONSENT_PROPERTY ? ['true', '1', 'yes', 'granted'].includes(r.consent.toLowerCase()) : false;
     if (CONSENT_PROPERTY && !consent) { skip('no ad consent'); continue; }
     const eventIso = at.toISOString().slice(0, 19) + 'Z';
-    const key = (await sha256(`${click[1]}|${conv.action.split('/').pop()}|${eventIso}`)).slice(0, 32); // stable: also the order_id
+    // Stable, and also the order_id: per person and action (a signup firing twice is one conversion), or per analytics
+    // event for repeatable actions. Rows come oldest first, so the first event of a person wins.
+    const who = conv.repeatable ? r.uuid : r.pid;
+    if (!who) { skip('no person or event id'); continue; }
+    const key = (await sha256(`${conv.repeatable ? 'event' : 'person'}|${who}|${conv.action.split('/').pop()}`)).slice(0, 32);
     if (seen.has(key)) continue;
     seen.add(key);
-    const v = num(r.value);
+    const raw = num(r.value);
+    const v = raw === null ? null : Math.round((raw / (conv.valueDivisor || 1)) * 100) / 100;
     out.push({
       key, label: conv.label, action: conv.action, eventIso, clickType: click[0] as Cand['clickType'], clickId: click[1],
       // Google takes user identifiers with gclid conversions only, not with gbraid or wbraid.
@@ -319,11 +334,13 @@ const codeOf = (err: any): string => String(Object.values(err?.errorCode ?? {})[
 // Already in Google: the order_id was used before, so the conversion counts as sent.
 const ALREADY_THERE = new Set(['ORDER_ID_ALREADY_IN_USE', 'DUPLICATE_ORDER_ID', 'CLICK_CONVERSION_ALREADY_EXISTS']);
 // Temporary: worth another try on the next run (a very recent click, a busy API, a request that failed as a whole).
-const TRY_AGAIN = new Set(['REQUEST_FAILED', 'TOO_RECENT_EVENT', 'TOO_RECENT_CONVERSION_ACTION', 'EVENT_NOT_FOUND', 'INTERNAL_ERROR', 'TRANSIENT_ERROR', 'RESOURCE_EXHAUSTED', 'CONCURRENT_MODIFICATION', 'DEADLINE_EXCEEDED']);
+const TRY_AGAIN = new Set(['REQUEST_FAILED', 'UNMATCHED_PARTIAL_FAILURE', 'TOO_RECENT_EVENT', 'TOO_RECENT_CONVERSION_ACTION', 'EVENT_NOT_FOUND', 'INTERNAL_ERROR', 'TRANSIENT_ERROR', 'RESOURCE_EXHAUSTED', 'CONCURRENT_MODIFICATION', 'DEADLINE_EXCEEDED']);
 
 /** One uploadClickConversions request with partial_failure. Returns per-row error codes (null = accepted), or a
- *  request-level failure. `countsAsAttempt` is false when nothing reached Google's conversion pipeline (bad sign-in). */
-async function upload(token: string, rows: Cand[]): Promise<{ perRow: (string | null)[] } | { fail: string; countsAsAttempt: boolean }> {
+ *  request-level failure. `stop` is true when the request itself cannot work (sign-in, permission, a retired API
+ *  version, a wrong customer id, any other 4xx on the whole request): nothing in it was judged, so it is not a try and
+ *  the run sends nothing more. 429, 5xx and network errors are temporary and count as a try. */
+async function upload(token: string, devToken: string, rows: Cand[]): Promise<{ perRow: (string | null)[] } | UploadFail> {
   const conversions = rows.map((c) => ({
     conversionAction: c.action,
     conversionDateTime: googleTime(new Date(c.eventIso)),
@@ -335,7 +352,7 @@ async function upload(token: string, rows: Cand[]): Promise<{ perRow: (string | 
     ...(c.consent ? { consent: { adUserData: 'GRANTED' } } : {}),
   }));
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`, 'developer-token': env(GOOGLE_ADS_ENV.developerToken), 'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`, 'developer-token': devToken, 'Content-Type': 'application/json',
   };
   if (GOOGLE_ADS_LOGIN_CUSTOMER_ID) headers['login-customer-id'] = GOOGLE_ADS_LOGIN_CUSTOMER_ID.replace(/-/g, '');
   let r: Response;
@@ -344,12 +361,12 @@ async function upload(token: string, rows: Cand[]): Promise<{ perRow: (string | 
       method: 'POST', headers, body: JSON.stringify({ conversions, partialFailure: true, validateOnly: false }), signal: AbortSignal.timeout(120_000),
     });
   } catch (e) {
-    return { fail: `network error (${errText(e)})`, countsAsAttempt: true }; // the send may or may not have landed; order_id makes a resend safe
+    return { fail: `network error (${String((e as any)?.name ?? 'Error')})`, stop: false }; // may have landed; order_id makes a resend safe
   }
   const j: any = await r.json().catch(() => null);
   if (!r.ok) {
     const first = (j?.error?.details ?? []).flatMap((d: any) => d?.errors ?? [])[0];
-    return { fail: `http ${r.status}${first ? ' ' + codeOf(first) : j?.error?.status ? ' ' + j.error.status : ''}`, countsAsAttempt: r.status !== 401 && r.status !== 403 };
+    return { fail: `http ${r.status}${first ? ' ' + codeOf(first) : j?.error?.status ? ' ' + j.error.status : ''}`, stop: r.status !== 429 && r.status < 500 };
   }
   const perRow: (string | null)[] = rows.map(() => null);
   for (const d of j?.partialFailureError?.details ?? []) {
@@ -419,15 +436,23 @@ async function main() {
         `${c.value !== null ? ` value ${c.value} ${c.currency ?? ''}` : ''}${c.emailHash ? ` email hash ${c.emailHash.slice(0, 8)}…` : ''}`);
     }
   } else if (batch.length) {
-    let token = '';
-    try { token = await googleToken(); } catch (e) { problems.push(`${errText(e)}; nothing was uploaded`); }
+    // A sign-in or request-level problem stops sending for this run and costs no try: the conversions wait in the
+    // ledger as retry with their try count unchanged.
+    let token = '', devToken = '';
+    try { devToken = env(GOOGLE_ADS_ENV.developerToken); token = await googleToken(); } catch (e) { problems.push(`${errText(e)}; nothing was uploaded, ${batch.length} conversions wait for the next run (not counted as a try)`); }
     if (token) {
       for (let i = 0; i < batch.length; i += CHUNK) {
         const rows = batch.slice(i, i + CHUNK);
-        const res = await upload(token, rows);
+        const res = await upload(token, devToken, rows);
+        if ('fail' in res && res.stop) {
+          const left = batch.slice(i);
+          problems.push(`upload stopped: ${res.fail}; ${left.length} conversions wait for the next run (not counted as a try). Check the sign-in, the customer id and GOOGLE_ADS_API_VERSION`);
+          for (const c of left) mark(c, 'REQUEST_FAILED', false);
+          break;
+        }
         if ('fail' in res) {
-          problems.push(`upload of ${rows.length} conversions failed: ${res.fail}`);
-          for (const c of rows) mark(c, 'REQUEST_FAILED', res.countsAsAttempt);
+          problems.push(`upload of ${rows.length} conversions failed: ${res.fail} (temporary, counted as a try)`);
+          for (const c of rows) mark(c, 'REQUEST_FAILED');
         } else rows.forEach((c, k) => mark(c, res.perRow[k]));
       }
     }

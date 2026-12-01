@@ -151,6 +151,8 @@ const MIN_SAMPLE = 20; // under this many in a week the shares are a signal, not
 const DROP_ALERT_POINTS = 10; // explained share falling more than this against last week is called out
 const POCKETS_SHOWN = 5;
 const MAX_ROWS = 20_000;
+// Click ids that mark paid traffic. Facebook adds fbclid to organic (unpaid) links too, so some unpaid Facebook visits
+// count as paid; drop 'fbclid' if that matters for you.
 const CLICK_IDS = ['gclid', 'gbraid', 'wbraid', 'fbclid', 'msclkid', 'ttclid', 'li_fat_id', 'twclid', 'dclid'];
 const PAID_MEDIUMS = ['cpc', 'ppc', 'paid', 'paidsearch', 'paid_search', 'paid_social', 'paidsocial', 'cpm', 'cpv', 'display'];
 const SEARCH_HOSTS = /(^|\.)(google|bing|duckduckgo|yahoo|baidu|ecosia|yandex|naver|brave|startpage|qwant)\.[a-z.]+$/i;
@@ -227,9 +229,14 @@ const hostOf = (v: string) => {
   return u ? u.hostname.replace(/^www\./, '').toLowerCase() : '';
 };
 const OURS = new Set(OUR_HOSTS.map((h) => h.replace(/^www\./, '').toLowerCase()));
-/** Landing path with ids folded, so /invite/8f3a... and /invite/91bc... are one pocket. */
+/** Landing path with the query string and fragment removed and ids folded, so /invite/8f3a... and /invite/91bc... are
+ *  one pocket. Segments that look like an email or hold a long number are masked too: the path is posted. */
 const normPath = (p: string) => {
-  const out = ('/' + p.replace(/^\/+/, '')).split('/').map((seg) => (seg.length >= 20 || (/\d/.test(seg) && seg.length >= 8) ? ':id' : seg)).join('/');
+  const bare = p.split(/[?#]/)[0];
+  const out = ('/' + bare.replace(/^\/+/, '')).split('/').map((seg) => {
+    let d = seg; try { d = decodeURIComponent(seg); } catch { /* keep as is */ }
+    return d.includes('@') || /\d{5,}/.test(d) || seg.length >= 20 || (/\d/.test(seg) && seg.length >= 8) ? ':id' : seg;
+  }).join('/');
   return short(out.replace(/(.)\/$/, '$1').toLowerCase(), 60);
 };
 

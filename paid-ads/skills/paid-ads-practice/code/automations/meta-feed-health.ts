@@ -155,6 +155,10 @@ const FBP_PROPS: string[] = __FBP_PROPS__; // e.g. ['fbp']
 const CLICK_ID_PROPS = ['fbclid', '$session_entry_fbclid'];
 const PERSON_CLICK_ID_PROP = '$initial_fbclid';
 const EMAIL_PROP = 'email';
+const PHONE_PROP = ''; // as in meta-conversions: person property with the phone, '' when you do not collect one
+// As in meta-conversions: the person property that is true when the person agreed to ad tracking; the sender skips
+// everyone else, so they are not counted as sendable here. '' only if the sender uses '' too.
+const CONSENT_PROPERTY = '__CONSENT_PROPERTY__';
 const UTC_OFFSET_HOURS = 0; // the day compared: 0 = the UTC day, -8 = a Pacific day (Meta stats are hourly, so any offset works)
 
 const MIN_EVENTS = 3; // below this on both sides an event is too small to judge
@@ -180,8 +184,12 @@ const email = `lower(${pprop(EMAIL_PROP)})`;
 const internal = INTERNAL_EMAIL_DOMAINS.length
   ? `(${INTERNAL_EMAIL_DOMAINS.map((d) => `endsWith(${email}, ${sqlStr('@' + d.toLowerCase())}) OR endsWith(${email}, ${sqlStr('.' + d.toLowerCase())})`).join(' OR ')})`
   : '0';
-// "Sendable": carries at least one match key, the sender's own rule. The rest never reach Meta by design.
-const sendable = `(notEmpty(${pprop(EMAIL_PROP)}) OR ${[...FBC_PROPS, ...FBP_PROPS, ...CLICK_ID_PROPS].map((p) => `notEmpty(${prop(p)})`).concat(`notEmpty(${pprop(PERSON_CLICK_ID_PROP)})`).join(' OR ')})`;
+// "Consented": has ad consent (everyone when CONSENT_PROPERTY is ''). "Sendable": consented and carries at least one
+// match key (email, phone, a Meta click id or cookie), the sender's own rule. The rest never reach Meta by design.
+const consented = CONSENT_PROPERTY ? `(lower(${pprop(CONSENT_PROPERTY)}) IN ('true', '1', 'yes', 'granted'))` : '1';
+const keyExprs = [`notEmpty(${pprop(EMAIL_PROP)})`, ...(PHONE_PROP ? [`notEmpty(${pprop(PHONE_PROP)})`] : []),
+  ...[...FBC_PROPS, ...FBP_PROPS, ...CLICK_ID_PROPS].map((p) => `notEmpty(${prop(p)})`), `notEmpty(${pprop(PERSON_CLICK_ID_PROP)})`];
+const sendable = `(${consented} AND (${keyExprs.join(' OR ')}))`;
 
 async function hogql(sql: string): Promise<any[][]> {
   const key = (process.env[POSTHOG_KEY_ENV] || '').trim();
@@ -204,15 +212,15 @@ async function hogql(sql: string): Promise<any[][]> {
   throw new Error(last || 'analytics query failed');
 }
 
-type Side = { recorded: number; sendable: number };
+type Side = { recorded: number; consented: number; sendable: number };
 const analytics: Record<string, Side> = {}; // by Meta event name
 const errors: string[] = [];
-const add = (m: string, s: Side) => { const a = (analytics[m] ??= { recorded: 0, sendable: 0 }); a.recorded += s.recorded; a.sendable += s.sendable; };
+const add = (m: string, s: Side) => { const a = (analytics[m] ??= { recorded: 0, consented: 0, sendable: 0 }); a.recorded += s.recorded; a.consented += s.consented; a.sendable += s.sendable; };
 for (const c of CONVERSIONS) {
   try {
-    const [[rec, snd]] = await hogql(`SELECT countIf(NOT ${internal}), countIf(NOT ${internal} AND ${sendable}) FROM events WHERE event = ${sqlStr(c.event)} ` +
-      `AND timestamp >= ${sqlTime(dayStartS)} AND timestamp < ${sqlTime(dayEndS)}`);
-    add(c.metaEvent, { recorded: Number(rec) || 0, sendable: Number(snd) || 0 });
+    const [[rec, con, snd]] = await hogql(`SELECT countIf(NOT ${internal}), countIf(NOT ${internal} AND ${consented}), countIf(NOT ${internal} AND ${sendable}) ` +
+      `FROM events WHERE event = ${sqlStr(c.event)} AND timestamp >= ${sqlTime(dayStartS)} AND timestamp < ${sqlTime(dayEndS)}`);
+    add(c.metaEvent, { recorded: Number(rec) || 0, consented: Number(con) || 0, sendable: Number(snd) || 0 });
   } catch (e) { errors.push(`analytics ${c.key}: ${short(String((e as any)?.message ?? e), 140)}`); }
 }
 if (ACTIVATION) {
@@ -220,13 +228,13 @@ if (ACTIVATION) {
   const back = sqlTime(dayStartS - (a.withinDays + 1) * 86_400), hi = sqlTime(dayEndS);
   const at = a.steps.length > 1 ? `greatest(${a.steps.map((_, i) => `s${i}.t`).join(', ')})` : 's0.t';
   try {
-    const [[rec, snd]] = await hogql(`SELECT countIf(NOT su.internal), countIf(NOT su.internal AND su.ok) FROM (SELECT person_id AS pid, min(timestamp) AS t0, ` +
-      `argMin(${internal}, timestamp) AS internal, argMin(${sendable}, timestamp) AS ok FROM events WHERE event = ${sqlStr(a.signupEvent)} ` +
+    const [[rec, con, snd]] = await hogql(`SELECT countIf(NOT su.internal), countIf(NOT su.internal AND su.con), countIf(NOT su.internal AND su.ok) FROM (SELECT person_id AS pid, min(timestamp) AS t0, ` +
+      `argMin(${internal}, timestamp) AS internal, argMin(${consented}, timestamp) AS con, argMin(${sendable}, timestamp) AS ok FROM events WHERE event = ${sqlStr(a.signupEvent)} ` +
       `AND timestamp >= ${back} AND timestamp < ${hi} GROUP BY pid) AS su ` +
       a.steps.map((ev, i) => `INNER JOIN (SELECT person_id AS pid, min(timestamp) AS t FROM events WHERE event = ${sqlStr(ev)} AND timestamp >= ${back} ` +
         `AND timestamp < ${hi} GROUP BY pid) AS s${i} ON s${i}.pid = su.pid`).join(' ') +
       ` WHERE ${a.steps.map((_, i) => `s${i}.t >= su.t0`).join(' AND ')} AND ${at} >= ${sqlTime(dayStartS)} AND ${at} < ${hi} AND ${at} < su.t0 + INTERVAL ${Math.round(a.withinDays)} DAY`);
-    add(a.metaEvent, { recorded: Number(rec) || 0, sendable: Number(snd) || 0 });
+    add(a.metaEvent, { recorded: Number(rec) || 0, consented: Number(con) || 0, sendable: Number(snd) || 0 });
   } catch (e) { errors.push(`analytics ${a.key}: ${short(String((e as any)?.message ?? e), 140)}`); }
 }
 
@@ -259,17 +267,17 @@ for (const m of names) {
   const a = analytics[m];
   if (!a) continue; // the analytics side failed, named in errors
   const got = meta[m] ?? 0;
-  const noKey = a.recorded - a.sendable;
-  table.push(`${m}: analytics ${a.recorded} (${a.sendable} with a match key), Meta ${metaError ? 'n/a' : got}`);
+  const noKey = a.consented - a.sendable;
+  table.push(`${m}: analytics ${a.recorded} (${CONSENT_PROPERTY ? `${a.consented} with ad consent, ` : ''}${a.sendable} sendable with a match key), Meta ${metaError ? 'n/a' : got}`);
   if (metaError) continue;
   if (a.sendable >= MIN_EVENTS && got === 0) {
     issues.push(`**${m} missing**: analytics ${a.sendable} sendable, Meta 0. Likely: the sender did not run or failed (expired or wrong token, wrong dataset id), the event is sent under another name, or a test_event_code is still set (test events do not count).`);
   } else if (a.sendable >= MIN_EVENTS && got < a.sendable * LOW_RATIO) {
-    issues.push(`**${m} low**: analytics ${a.sendable} sendable, Meta ${got}. Likely: part of the sends failed or are waiting to retry, events were sent more than 7 days late, or an error in a batch rejected the whole request; check the sender's ledger and messages.`);
+    issues.push(`**${m} low**: analytics ${a.sendable} sendable, Meta ${got}. Likely: part of the sends failed or are waiting to retry, events reached analytics later than the sender's read window (24 hours by default), or an error in a batch rejected the whole request; check the sender's ledger and messages.`);
   } else if (got >= MIN_EVENTS && got > Math.max(a.recorded, 1) * HIGH_RATIO) {
     issues.push(`**${m} high**: analytics ${a.recorded}, Meta ${got}. Likely: the browser pixel and the server both send it without the same event_id, so Meta counts both, or internal and test traffic reaches the pixel.`);
   }
-  if (a.recorded >= MIN_EVENTS && noKey > a.recorded / 2) issues.push(`**${m} weak match keys**: ${noKey} of ${a.recorded} had no email or click id, so they cannot be sent.`);
+  if (a.consented >= MIN_EVENTS && noKey > a.consented / 2) issues.push(`**${m} weak match keys**: ${noKey} of ${a.consented}${CONSENT_PROPERTY ? ' with consent' : ''} had no email, phone or Meta click id or cookie, so they cannot be sent.`);
 }
 const anyAnalytics = Object.values(analytics).some((a) => a.sendable >= MIN_EVENTS);
 const allMissing = !metaError && anyAnalytics && names.every((m) => !(meta[m] ?? 0));

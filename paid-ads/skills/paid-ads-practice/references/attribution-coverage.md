@@ -14,7 +14,7 @@ For each person it looks at what can explain where they came from:
 ## How a person is classified
 
 In this order, the first match wins:
-1. **Paid ads**: a click id (gclid, gbraid, wbraid, fbclid, msclkid, ttclid, li_fat_id, twclid, dclid) or a paid `utm_medium` (cpc, ppc, paid_social and so on).
+1. **Paid ads**: a click id (gclid, gbraid, wbraid, fbclid, msclkid, ttclid, li_fat_id, twclid, dclid) or a paid `utm_medium` (cpc, ppc, paid_social and so on). Facebook adds `fbclid` to organic (unpaid) links too, so some unpaid Facebook visits land here; remove it from `CLICK_IDS` if that matters for you.
 2. **Tagged links**: a `utm_source`, split by medium into email, social, partners and creators, and other tagged links.
 3. **Referrer** outside your own hosts (`OUR_HOSTS`) and sign-in providers: AI answers, organic search, untagged social, or referral.
 4. Otherwise **unknown**, with the reason: from your own site but parameters lost; first page recorded after a sign-in redirect; no page view before the event; or direct with no referrer.
@@ -39,7 +39,7 @@ Paid conversions: 12, source explained for 10 (83.3%), last week 80% of 10 (+3.3
 2. 9 (8): landed on app.northwind.example/invite/:id, direct, no referrer. Likely fix: links pointing straight at /invite/:id carry no UTM: tag them ...
 ```
 
-The five largest unknown pockets (landing host and path, with ids folded, plus referrer) each get a likely fix chosen by rule: a redirect that strips the query string, parameters lost in a sign-in round trip, links shared without UTM, the analytics snippet loading after the signup step. It also counts tagged links that have `utm_source` but no `utm_medium`.
+The five largest unknown pockets (landing host and path with the query string removed and ids, email-like and long numeric segments masked as `:id`, plus referrer host) each get a likely fix chosen by rule: a redirect that strips the query string, parameters lost in a sign-in round trip, links shared without UTM, the analytics snippet loading after the signup step. It also counts tagged links that have `utm_source` but no `utm_medium`.
 
 If the explained share falls more than 10 points against last week (with at least 20 signups in both weeks), the message says so, names the unknown reason that grew most, and tags `MENTION`. Under 20 signups it says the shares are a signal, not a trend.
 
@@ -64,6 +64,6 @@ Four HogQL queries a week (signups and conversions, this week and last week), no
 ## What it does not do
 
 - It does not change tracking, links or ads; the fixes are suggestions to check.
-- It never reads or posts emails, names or full URLs: pockets show host and path only.
+- It never reads or posts emails, names or full URLs: pockets show host and path only, with query strings removed and segments that look like an email or hold a long number masked.
 - It does not credit multi-touch journeys; each person gets one channel from the first explainable signal.
 - A query that fails is named in the message and shows no numbers; nothing is estimated or carried over from last week.

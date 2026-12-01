@@ -1,6 +1,6 @@
 ---
 name: paid-ads-practice
-description: Close the loop between ad platforms and what happens in the product. Sends signups, qualified signups, bookings and purchases from product analytics back to Meta (Conversions API, hashed identifiers, deduplicated) and to Google Ads (offline click conversions), checks every day that the events are arriving, reports each week how much of signup traffic can be attributed and where the gaps are, and alerts the team when someone who came from an ad books a meeting. Includes a prompt for a daily ads tracker and funnel. Use when a team wants ad platforms to optimise on real outcomes rather than page views, or wants to know whether its ad attribution can be trusted.
+description: Close the loop between ad platforms and what happens in the product. Sends signups, qualified signups, bookings and purchases from product analytics back to Meta (Conversions API: hashed email, phone and user id, click and browser cookies, and for browser events IP, user agent and page URL; consent-checked and deduplicated) and to Google Ads (offline click conversions), checks every day that the events are arriving, reports each week how much of signup traffic can be attributed and where the gaps are, and alerts the team when someone who came from an ad books a meeting. Includes a prompt for a daily ads tracker and funnel. Use when a team wants ad platforms to optimise on real outcomes rather than page views, or wants to know whether its ad attribution can be trusted.
 ---
 
 # Paid ads
@@ -23,12 +23,15 @@ The weekly per-client Google Ads and Meta report is already open-sourced in [mar
 Ask one thing at a time and build nothing until the team says yes:
 1. The product analytics project and which events count as signup, qualified signup, booking and purchase (with value and currency).
 2. Meta: the pixel or dataset id and an access token with permission to send events; Google Ads: customer id, the conversion actions, a developer token and OAuth credentials. Keys go into Connections, never into code.
-3. The team's own email domains and test accounts to leave out.
-4. The Room for alerts and reports.
+3. Consent, a required choice for both senders: the person property that is true when someone agreed to ad tracking (`CONSENT_PROPERTY`, for example `ad_consent`; people without it are skipped and counted), or `''` only when the team confirms its privacy policy and users' law allow sending without a consent check. For Meta also ask whether Limited Data Use applies (US state privacy laws, `LIMITED_DATA_USE`).
+4. Phone: whether a phone property exists (`PHONE_PROP`) and the country calling code for numbers stored without `+` (`DEFAULT_COUNTRY_CODE`, for example `1`; `''` leaves those numbers out).
+5. The team's own email domains and test accounts to leave out.
+6. The Room for alerts and reports.
 
 ## Rules the templates keep
 
-- Only hashed identifiers (SHA-256 of normalised email or phone) and click ids leave your systems; raw personal data is never sent or logged.
+- What leaves your systems, and only when analytics has it. To Meta: SHA-256 of the normalised email, phone and analytics user id; the fbc (click id) and fbp (browser id) cookies; and for browser events the visitor's IP address, user agent and page URL without its query string. Meta's Conversions API asks for those four unhashed, so sending them is allowed by Meta. To Google Ads: the click id (gclid, gbraid or wbraid), conversion time, value and currency, and, only when `SEND_HASHED_EMAIL` is on, the SHA-256 of the normalised email. Nothing else about a person is sent, and logs and messages show counts and hash prefixes, never an email, phone, IP, user agent or click id.
+- People without ad consent (`CONSENT_PROPERTY`) are skipped and counted, unless the team explicitly chose `''`.
 - Every conversion has a stable event id and is recorded in a ledger, so it is sent once and a resend is deduplicated by the platform.
 - The only external writes are the conversion uploads. Budgets, bids, statuses and creatives are never changed.
-- Check consent and your privacy policy before sending conversions; leave out people who opted out of tracking.
+- Check your privacy policy before sending conversions, and tell people in it that conversion data goes to Meta and Google.
