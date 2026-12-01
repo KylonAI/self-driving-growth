@@ -69,7 +69,9 @@ async function modelJson(system: string, input: unknown, maxTokens = 1500): Prom
 }
 
 // File names that look like domains and stay (skill.md, Node.js). Extensions that are also live domain endings (.sh, .zip) do not.
-const FILE_EXT = new Set(['md', 'mdx', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'ipynb', 'rb', 'java', 'kt', 'swift', 'cpp', 'hpp', 'php', 'json', 'yaml', 'yml', 'toml', 'txt', 'csv', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'mp4', 'html', 'css', 'lock', 'gguf', 'safetensors', 'onnx']);
+// .md and .py are also country domains (Moldova, Paraguay): kept only for well-known file names.
+const KNOWN_FILES = new Set(['skill', 'readme', 'agents', 'claude', 'setup', 'requirements', 'changelog', 'contributing', 'license', 'main', 'app', 'index']);
+const FILE_EXT = new Set(['mdx', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'ipynb', 'rb', 'java', 'kt', 'swift', 'cpp', 'hpp', 'php', 'json', 'yaml', 'yml', 'toml', 'txt', 'csv', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'mp4', 'html', 'css', 'lock', 'gguf', 'safetensors', 'onnx']);
 /** The model reads untrusted public text, and what it writes is posted, so every model-written string goes through this
  *  before it is posted: links in a message come only from code (source URLs). Removes URLs, bare domains, email
  *  addresses and markdown links (the link text stays), drops the @ of every mention (the name stays, nobody is tagged),
@@ -91,7 +93,7 @@ function cleanModelText(text: unknown, allow: string[] = []): string {
   s = s
     .replace(/\b(?:https?|ftp):\/\/[^\s<>()[\]]*|\bwww\.[^\s<>()[\]]*/gi, '') // URL
     .replace(/(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})(?![\w-])(?:\/[^\s<>()[\]]*)?/gi, (m, tld: string) =>
-      (FILE_EXT.has(tld.toLowerCase()) && !m.includes('/') ? m : '')) // bare domain, not a file name like skill.md
+      (!m.includes('/') && (FILE_EXT.has(tld.toLowerCase()) || (['md', 'py'].includes(tld.toLowerCase()) && KNOWN_FILES.has(m.slice(0, -tld.length - 1).toLowerCase()))) ? m : '')) // bare domain, not a file name like SKILL.md
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b(?:[:/][^\s<>()[\]]*)?/g, '') // IP address
     .replace(/(?<![\w@])@(\w{1,30})/g, '$1') // mention: drop the @
     .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => kept[Number(i)])
