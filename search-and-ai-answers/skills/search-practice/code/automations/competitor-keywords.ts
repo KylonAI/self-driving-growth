@@ -151,6 +151,9 @@ const CATEGORY = '__CATEGORY__';
 const COMPETITORS: Competitor[] = __COMPETITORS__;
 // News and Show HN searches that find launches in your category, for example ['AI support agents startup raises', 'AI agents shared inbox launch']
 const CATEGORY_QUERIES: string[] = __CATEGORY_QUERIES__;
+// Path prefixes of translated copies of your pages, ignored when looking for an existing page (a /ja/ copy is the same
+// page in another market), for example ['ja', 'de'] for /ja/... and /de/...; [] when the site has one language.
+const LOCALE_PREFIXES: string[] = __LOCALE_PREFIXES__;
 // Where each page type lives on your site; {slug} is the competitor slug. Change to match your URL scheme.
 const URL_PATTERN: Record<PageType, string> = { alternatives: '/alternatives/{slug}', comparison: '/compare/{slug}', howto: '/blog/how-to-use-{slug}' };
 
@@ -171,9 +174,11 @@ const SEEN_KEEP = 1500;              // launch URLs remembered so the same item 
 type PageType = 'alternatives' | 'comparison' | 'howto';
 const TYPE_LABEL: Record<PageType, string> = { alternatives: 'alternatives page', comparison: 'comparison page', howto: 'how-to page' };
 type Brand = { name: string; slug: string; domain?: string; launch?: { url: string; title: string; date: string } };
-type Kw = { keyword: string; volume: number | null; kd: number | null; earlier: number | null }; // earlier: volume three months ago
+// latest: the newest month in the history; earlier: the month three before it (both null without that history)
+type Kw = { keyword: string; volume: number | null; kd: number | null; latest: number | null; earlier: number | null };
 type Group = {
   key: string; brand: Brand; type: PageType; keywords: Kw[]; support: Kw[]; volume: number; kd: number | null;
+  missing: string[]; // target keywords with no data from the provider
   pages: string[]; rank: number | null; rankUrl: string | null; serpChecked: boolean;
   tutorial?: { title: string; url: string; views: number } | null; score: number; why: string[];
 };
@@ -190,6 +195,15 @@ const slugOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replac
 const site = OUR_SITE.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '').toLowerCase();
 const isOurs = (u: string) => { try { const h = new URL(u).hostname.toLowerCase().replace(/^www\./, ''); return h === site || h.endsWith('.' + site); } catch { return false; } };
 const linkText = (t: unknown, n = 90) => short(cleanModelText(t), n).replace(/[[\]*_`|<>]/g, '').replace(/\s+/g, ' ').trim(); // safe as markdown link text
+/** A URL safe to put in a markdown link: http(s) only, parsed and re-serialised, ( and ) percent-encoded; null otherwise. */
+const safeUrl = (u: unknown): string | null => {
+  try {
+    const x = new URL(String(u ?? '').trim());
+    return x.protocol === 'https:' || x.protocol === 'http:' ? x.href.replace(/\(/g, '%28').replace(/\)/g, '%29') : null;
+  } catch { return null; }
+};
+/** Markdown link when the URL is safe, plain text otherwise. */
+const mdLink = (text: string, url: unknown) => { const u = safeUrl(url); return u ? `[${text}](${u})` : text; };
 const fmt = (n: number | null) => (n === null ? 'n/a' : n.toLocaleString('en-US'));
 const fresh = (iso: unknown) => { const t = Date.parse(String(iso ?? '')); return Number.isFinite(t) && NOW.getTime() - t <= LOOKBACK_HOURS * 3_600_000 && t <= NOW.getTime() + 3_600_000; };
 
@@ -229,7 +243,12 @@ try {
 } catch (e) { fail('Product Hunt', e); }
 
 // One tool-free model call decides which candidates are new products in the category. Everything it writes is cleaned.
+// Configured competitors always take the first research slots; newly launched brands get what is left (at most
+// MAX_NEW_BRANDS), and brands discovered on earlier runs the rest.
+const configuredBrands = COMPETITORS.slice(0, MAX_BRANDS).length;
+const newRoom = Math.min(MAX_NEW_BRANDS, MAX_BRANDS - configuredBrands);
 const newBrands: Brand[] = [];
+const later = new Set<string>(); // in-category hits over this run's room: left unseen, so the next run picks them up
 const rejectedLines: string[] = [];
 const triage = candidates.slice(0, 30);
 if (triage.length) {
@@ -240,19 +259,21 @@ if (triage.length) {
   );
   if (!res) errors.push('launch triage: model gave no answer, candidates are triaged again next run');
   else {
-    for (const h of (res.hits ?? []).slice(0, MAX_NEW_BRANDS)) {
-      const c = triage[Number(h.i)];
-      const name = short(cleanModelText(h.product), 40).replace(/[[\]*_`]/g, '');
+    for (const h of Array.isArray(res.hits) ? res.hits : []) {
+      const c = triage[Number(h?.i)];
+      const name = short(cleanModelText(h?.product), 40).replace(/[[\]*_`]/g, '');
       if (!c || !name || tracked.has(name.toLowerCase())) continue;
+      if (newBrands.length >= newRoom) { later.add(c.url); continue; }
       tracked.add(name.toLowerCase());
       newBrands.push({ name, slug: slugOf(name), launch: { url: c.url, title: linkText(h.what || c.title), date: c.date.slice(0, 10) } });
     }
+    if (later.size) console.log(`${later.size} more launches in the category left for the next run (at most ${newRoom} new brands per run)`);
     for (const r of res.rejected ?? []) {
       const [i, product, reason] = Array.isArray(r) ? r : [r?.i, r?.product, r?.reason];
       const c = triage[Number(i)];
       if (c) rejectedLines.push(`${linkText(product || c.title, 40)} (${linkText(reason, 50)})`);
     }
-    for (const c of triage) seen.add(c.url); // triaged: not sent to the model again
+    for (const c of triage) if (!later.has(c.url)) seen.add(c.url); // triaged: not sent to the model again
   }
 }
 
@@ -268,11 +289,16 @@ for (const c of COMPETITORS.slice(0, MAX_COMPETITOR_NEWS)) {
 }
 
 // ---------- 2. Keyword demand per brand ----------
+// Configured competitors first, then this run's new brands, then the most recently discovered earlier ones in the slots left.
+const discoveredRoom = Math.max(0, MAX_BRANDS - configuredBrands - newBrands.length);
 const brands: Brand[] = [
-  ...COMPETITORS.map((c) => ({ name: c.name, slug: c.slug || slugOf(c.name), domain: c.domain })),
-  ...saved.discovered.map((d) => ({ name: d.name, slug: d.slug, launch: { url: d.url, title: d.title, date: d.date } })),
+  ...COMPETITORS.slice(0, MAX_BRANDS).map((c) => ({ name: c.name, slug: c.slug || slugOf(c.name), domain: c.domain })),
   ...newBrands,
-].slice(0, MAX_BRANDS);
+  ...[...saved.discovered].sort((a, z) => z.date.localeCompare(a.date)).slice(0, discoveredRoom)
+    .map((d) => ({ name: d.name, slug: d.slug, launch: { url: d.url, title: d.title, date: d.date } })),
+];
+const researched = new Set(brands.map((b) => b.slug));
+const skippedDiscovered = saved.discovered.filter((d) => !researched.has(d.slug)).map((d) => d.name);
 
 const terms = (b: Brand) => {
   const n = b.name.toLowerCase();
@@ -296,14 +322,18 @@ for (let i = 0; i < allKeywords.length; i += 50) {
     for (const r of rows) {
       const k = String(r.keyword ?? '').toLowerCase();
       if (!k) continue;
-      if (r.is_data_found === false) { kwData.set(k, { keyword: k, volume: 0, kd: null, earlier: null }); continue; } // no measurable demand
-      // Monthly history, oldest first: the value three months before the latest shows the direction of demand.
-      const hist = Object.entries(r.history_trend ?? {}).sort(([a], [z]) => a.localeCompare(z)).map(([, v]) => num(v) ?? 0);
-      kwData.set(k, { keyword: k, volume: num(r.volume ?? r.search_volume), kd: num(r.difficulty ?? r.keyword_difficulty), earlier: hist.length >= 4 ? hist[hist.length - 4] : null });
+      // The provider answered and found no measurable demand: a real zero, unlike a keyword missing from the answer.
+      if (r.is_data_found === false) { kwData.set(k, { keyword: k, volume: 0, kd: null, latest: null, earlier: null }); continue; }
+      // Monthly history, oldest first: the latest month against the month three before it shows the direction of demand.
+      const hist = Object.entries(r.history_trend ?? {}).sort(([a], [z]) => a.localeCompare(z)).map(([, v]) => num(v));
+      const latest = hist.length >= 4 ? hist[hist.length - 1] : null;
+      const earlier = hist.length >= 4 ? hist[hist.length - 4] : null;
+      kwData.set(k, { keyword: k, volume: num(r.volume ?? r.search_volume), kd: num(r.difficulty ?? r.keyword_difficulty), latest, earlier });
     }
   } catch (e) { volumeOk = false; fail('keyword volume', e); }
 }
-const kw = (k: string): Kw => kwData.get(k) ?? { keyword: k, volume: null, kd: null, earlier: null };
+// A keyword the provider did not answer for has no data (volume null): never read as zero.
+const kw = (k: string): Kw => kwData.get(k) ?? { keyword: k, volume: null, kd: null, latest: null, earlier: null };
 
 // ---------- 3. Pages the site already has ----------
 let sitePages: string[] = [];
@@ -313,9 +343,10 @@ try {
   sitePages = (out?.results ?? []).map((u: any) => String(typeof u === 'string' ? u : u?.url ?? '')).filter(isOurs);
   if (!sitePages.length) throw new Error('no pages returned');
 } catch (e) { pagesOk = false; fail('site map', e); }
+const localeSet = new Set(LOCALE_PREFIXES.map((l) => l.toLowerCase().replace(/^\/+|\/+$/g, '')).filter(Boolean));
 const pageMatches = (b: Brand, type: PageType) => sitePages.filter((u) => {
   const p = (() => { try { return new URL(u).pathname.toLowerCase(); } catch { return ''; } })();
-  if (/^\/[a-z]{2}(-[a-z]{2})?\//.test(p)) return false; // a translated copy (/ja/, /de-at/) is the same page in another market
+  if (localeSet.has(p.match(/^\/([^/]+)\//)?.[1] ?? '')) return false; // a translated copy (/ja/...) is the same page in another market
   if (!new RegExp(`(^|[/-])${b.slug}($|[/-])`).test(p)) return false;
   if (type === 'alternatives') return /alternative/.test(p);
   if (type === 'comparison') return /-vs-|\/vs\/|compar/.test(p);
@@ -334,13 +365,16 @@ if (volumeOk) for (const b of brands) {
   for (const [type, ks, sup] of defs) {
     const keywords = ks.map(kw).sort((a, z) => (z.volume ?? 0) - (a.volume ?? 0));
     const volume = keywords.reduce((s, k) => s + (k.volume ?? 0), 0);
-    groups.push({ key: `${b.slug}:${type}`, brand: b, type, keywords, support: sup.map(kw), volume, kd: keywords[0].kd,
+    const missing = keywords.filter((k) => k.volume === null).map((k) => k.keyword);
+    groups.push({ key: `${b.slug}:${type}`, brand: b, type, keywords, support: sup.map(kw), volume, kd: keywords[0].kd, missing,
       pages: pageMatches(b, type), rank: null, rankUrl: null, serpChecked: false, score: 0, why: [] });
   }
 }
-const dropped = { low: 0, steady: 0, ranks: [] as string[], noTutorial: [] as string[] };
+const dropped = { low: 0, steady: 0, ranks: [] as string[], noTutorial: [] as string[], noData: [] as string[] };
 const demandMoved = (g: Group) => { const p = saved.proposed[g.key]; return !p || Math.abs(g.volume - p.volume) / Math.max(p.volume, MIN_VOLUME) >= DEMAND_CHANGE; };
 let open = groups.filter((g) => {
+  // Under the floor only when every target keyword has data; with data missing it is unknown, not low.
+  if (g.volume < MIN_VOLUME && g.missing.length) { dropped.noData.push(...g.missing); return false; }
   if (g.volume < MIN_VOLUME) { dropped.low++; return false; }
   if (!demandMoved(g)) { dropped.steady++; return false; }
   return true;
@@ -386,15 +420,16 @@ for (const g of open) {
   g.score = g.volume * gap * ease * launchBoost;
   const p = saved.proposed[g.key];
   const last = saved.volumes[g.key];
-  if (g.brand.launch) g.why.push(`launched or announced ${g.brand.launch.date}: [${g.brand.launch.title}](${g.brand.launch.url})`);
+  if (g.brand.launch) g.why.push(`launched or announced ${g.brand.launch.date}: ${mdLink(g.brand.launch.title, g.brand.launch.url)}`);
   const news = newsByBrand.get(g.brand.name);
-  if (news) g.why.push(`in the news ${news.date}: [${news.title}](${news.url})`);
+  if (news) g.why.push(`in the news ${news.date}: ${mdLink(news.title, news.url)}`);
   if (p) g.why.push(`demand ${g.volume > p.volume ? 'up' : 'down'} ${Math.round((Math.abs(g.volume - p.volume) / Math.max(p.volume, 1)) * 100)}% since proposed on ${p.date}`);
   else if (last && g.volume >= last * 1.3) g.why.push(`demand up ${Math.round((g.volume / last - 1) * 100)}% since last check`);
-  const withHistory = g.keywords.filter((k) => k.earlier !== null && k.volume !== null);
+  const withHistory = g.keywords.filter((k) => k.earlier !== null && k.latest !== null);
   const then = withHistory.reduce((s, k) => s + (k.earlier ?? 0), 0);
-  const nowVol = withHistory.reduce((s, k) => s + (k.volume ?? 0), 0);
-  if (then > 0 && nowVol >= then * 1.3) g.why.push(`searches up ${Math.round((nowVol / then - 1) * 100)}% over three months`);
+  const latest = withHistory.reduce((s, k) => s + (k.latest ?? 0), 0);
+  if (then > 0 && latest >= then * 1.3) g.why.push(`searches up ${Math.round((latest / then - 1) * 100)}% over three months (latest month against the month three before)`);
+  if (g.missing.length) g.why.push(`no keyword data for ${g.missing.join(', ')}, so the volume is a floor`);
   if (!g.pages.length) g.why.push(pagesOk ? 'no page for this intent on our site' : 'site pages could not be listed');
   else if (g.pages.length > 1) g.why.push(`${g.pages.length} of our pages compete for this query: ${g.pages.slice(0, 3).join(', ')}`);
   g.why.push(!g.serpChecked ? 'ranking not checked this run' : g.rank === null ? 'we are not in the top 20' : `we rank #${g.rank} with ${g.rankUrl}`);
@@ -403,10 +438,11 @@ const plan = open.sort((a, z) => z.score - a.score).slice(0, MAX_PROPOSALS);
 
 // ---------- 5. The message ----------
 const lines: string[] = [`**Competitor keyword plan, ${TODAY}**`];
-if (newBrands.length) lines.push(`New in the category: ${newBrands.map((b) => `[${b.name}](${b.launch!.url}) (${b.launch!.title})`).join('; ')}. Now tracked for ${DISCOVERED_KEEP_DAYS} days.`);
+const announced = newBrands.filter((b) => researched.has(b.slug)); // only brands whose demand was actually researched
+if (announced.length) lines.push(`New in the category: ${announced.map((b) => `${mdLink(b.name, b.launch!.url)} (${b.launch!.title})`).join('; ')}. Now tracked for ${DISCOVERED_KEEP_DAYS} days.`);
 if (triage.length) {
   const shown = rejectedLines.slice(0, 10);
-  lines.push(`Launch scan: ${triage.length} candidates in the last ${LOOKBACK_HOURS}h, ${newBrands.length} in the category.${shown.length ? ' Not counted: ' + shown.join(', ') + (rejectedLines.length > shown.length ? `, and ${rejectedLines.length - shown.length} more` : '') + '.' : ''}`);
+  lines.push(`Launch scan: ${triage.length} candidates in the last ${LOOKBACK_HOURS}h, ${newBrands.length} in the category${later.size ? ` (${later.size} more left for the next run)` : ''}.${shown.length ? ' Not counted: ' + shown.join(', ') + (rejectedLines.length > shown.length ? `, and ${rejectedLines.length - shown.length} more` : '') + '.' : ''}`);
 } else lines.push(`Launch scan: no new candidates in news, Product Hunt or Hacker News in the last ${LOOKBACK_HOURS}h.`);
 
 if (plan.length) {
@@ -419,7 +455,7 @@ if (plan.length) {
     lines.push(`${i + 1}. **${g.brand.name}, ${TYPE_LABEL[g.type]}.** ${action} at ${target}`);
     lines.push(`   Keywords: ${kws}.${sup ? ` Context: ${sup}${g.type === 'alternatives' && g.support[0].volume ? ' (pricing searches show buyers comparing; do not compare prices on the page)' : ''}.` : ''}`);
     lines.push(`   Why now: ${g.why.join('; ')}.`);
-    if (g.tutorial) lines.push(`   Model it on: [${g.tutorial.title}](${g.tutorial.url}) (${fmt(g.tutorial.views)} views). Cite it, write your own steps, check each fact on the vendor's own pages.`);
+    if (g.tutorial) lines.push(`   Model it on: ${mdLink(g.tutorial.title, g.tutorial.url)} (${fmt(g.tutorial.views)} views). Cite it, write your own steps, check each fact on the vendor's own pages.`);
     if (g.type !== 'howto' && g.brand.domain) lines.push(`   Read their current site first: https://${g.brand.domain.replace(/^https?:\/\//, '')}`);
   });
 } else if (volumeOk) lines.push('', `No keyword group is worth a page this round (${groups.length} groups across ${brands.length} brands checked).`);
@@ -429,19 +465,24 @@ if (dropped.steady) notes.push(`${dropped.steady} already proposed with steady d
 if (dropped.ranks.length) notes.push(`already in the top 3: ${dropped.ranks.slice(0, 5).join(', ')}`);
 if (dropped.noTutorial.length) notes.push(`how-to without a popular tutorial: ${dropped.noTutorial.slice(0, 5).join(', ')}`);
 if (dropped.low) notes.push(`${dropped.low} under ${MIN_VOLUME} searches a month`);
+if (skippedDiscovered.length) notes.push(`not researched this run (over ${MAX_BRANDS} brands): ${skippedDiscovered.slice(0, 5).join(', ')}`);
 if (notes.length) lines.push('', `Not proposed: ${notes.join('; ')}.`);
+if (dropped.noData.length) lines.push('', `Keyword data unavailable (not counted as low demand, checked again next run): ${dropped.noData.slice(0, 8).join(', ')}${dropped.noData.length > 8 ? `, and ${dropped.noData.length - 8} more` : ''}.`);
 if (errors.length) lines.push('', `Not checked (source failed, retried next run): ${errors.slice(0, 8).join('; ')}.`);
 if (plan.length) lines.push('', 'Reply with the numbers to approve. Nothing is created or published by this Automation, and no ads are changed. Comparison and alternatives pages: research the competitor\'s current site first, state only what our product does, no price comparisons and no claim without a source.');
 
 await post(lines.join('\n'));
 
 // ---------- 6. State, saved only after the post went out ----------
-for (const g of groups) saved.volumes[g.key] = g.volume;
+for (const g of groups) if (!(g.volume < MIN_VOLUME && g.missing.length)) saved.volumes[g.key] = g.volume; // an unknown volume is not saved as a low one
 for (const g of plan) saved.proposed[g.key] = { date: TODAY, volume: g.volume };
 for (const b of newBrands) saved.discovered.push({ name: b.name, slug: b.slug, date: TODAY, url: b.launch!.url, title: b.launch!.title });
+// Keep proposals and volumes only for brands still tracked (configured, or discovered within DISCOVERED_KEEP_DAYS).
+const trackedSlugs = new Set([...COMPETITORS.map((c) => c.slug || slugOf(c.name)), ...saved.discovered.map((d) => d.slug)]);
+const stillTracked = <T>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([k]) => trackedSlugs.has(k.slice(0, k.lastIndexOf(':')))));
 await saveState({
-  proposed: saved.proposed,
-  volumes: saved.volumes,
+  proposed: stillTracked(saved.proposed),
+  volumes: stillTracked(saved.volumes),
   seen: [...seen].slice(-SEEN_KEEP),
   discovered: saved.discovered,
 });

@@ -132,8 +132,8 @@ async function post(text: string) {
 // changed. Checks: key URLs down or slow; the pages paid traffic lands on (exact ad URLs, UTM query kept) not answering
 // 200, losing their UTM tags on a redirect or missing their main call to action; redirects and short links that stop
 // pointing to the right place; sitemap, robots.txt and llms.txt; optional form or booking endpoints; optional analytics
-// (one event's last 24 hours against its 7-day daily average). Every failure is re-checked once before it counts.
-// A failure that was already open yesterday says "still failing since <date>"; a recovery gets one line.
+// (one event's last 24 hours against its 7-day daily average). Every failure is re-checked once before it counts, and
+// every recovery too. A failure already open yesterday says "still failing since <date>"; a recovery gets one line.
 // No failure and no recovery: nothing is posted. No data catalog or model calls are made.
 
 type KeyUrl = {
@@ -185,7 +185,7 @@ const CRITICAL_MENTION = ''; // optional, added to the first line when a critica
 const USER_AGENT = 'Mozilla/5.0 (compatible; SiteHealthCheck/1.0; read-only daily check)';
 const TIMEOUT_MS = 25_000;      // a request with no full answer by then is down
 const SLOW_MS = 8_000;          // slower than this (on the check and the re-check) is reported as slow
-const RECHECK_AFTER_MS = 30_000; // every failure is re-checked once after this pause, so a blip is not an alert
+const RECHECK_AFTER_MS = 30_000; // every failure and every recovery is re-checked once after this pause, so a blip is not an alert
 const MAX_HOPS = 5;             // redirects followed for paid landing pages and site files
 const MAX_CHECKS = 120;         // hard cap on checks per run
 const CONCURRENCY = 6;
@@ -356,10 +356,20 @@ async function checkEvent(event: string): Promise<string | null> {
   return `${last} in the last 24 h vs ${Math.round(avg)} a day over the 7 days before (${Math.round((100 * last) / avg)}%): tracking or traffic broke`;
 }
 
+/** A paid landing page as people read it: the page without its query, plus the campaign it is checked for. */
+function paidLabel(url: string): string {
+  try {
+    const u = new URL(url);
+    const campaign = u.searchParams.get('utm_campaign');
+    return `${u.origin}${u.pathname}${campaign ? ` (utm_campaign ${campaign})` : ''}`;
+  } catch { return url; }
+}
+
 // ---- Build the list of checks from the configuration (capped).
 const checks: Check[] = [
   ...KEY_URLS.map((k): Check => ({ id: `key:${k.url}`, group: 'key', label: k.url, critical: !!k.critical, run: () => checkKeyUrl(k) })),
-  ...PAID_LANDINGS.map((p): Check => ({ id: `paid:${p.url.split('?')[0]}`, group: 'paid', label: `Paid landing page ${p.url.split('?')[0]}`, critical: false, run: () => checkPaidLanding(p) })),
+  // The full URL is the ID: two campaigns landing on the same page are two checks, told apart by utm_campaign.
+  ...PAID_LANDINGS.map((p): Check => ({ id: `paid:${p.url}`, group: 'paid', label: `Paid landing page ${paidLabel(p.url)}`, critical: false, run: () => checkPaidLanding(p) })),
   ...REDIRECTS.map((r): Check => ({ id: `redirect:${r.url}`, group: 'redirect', label: `Redirect ${r.url}`, critical: false, run: () => checkRedirect(r) })),
   ...SITE_FILES.map((p): Check => ({ id: `file:${p}`, group: 'file', label: SITE + p, critical: false, run: () => checkSiteFile(p) })),
   ...FORM_CHECKS.map((f): Check => ({ id: `form:${f.url}`, group: 'form', label: `Form or booking endpoint ${f.url}`, critical: false, run: () => checkForm(f) })),
@@ -394,12 +404,16 @@ if (httpChecks.length && problems.filter((p) => p.group !== 'analytics').length 
   if (control.error || control.status === null) throw new Error(`every check failed and ${CONTROL_URL} did not answer either (${control.error}): the checker has no network, nothing was alerted and the saved state is kept`);
 }
 
-// Re-check every failure once after a pause; only what fails twice counts.
-if (problems.length) {
+// Re-check once after a pause: every failure (only what fails twice counts) and every open failure that passed (only
+// what passes twice counts as recovered; one that fails the re-check stays open as still failing).
+const firstFailing = new Set(problems.map((p) => p.id));
+const recovering = checks.filter((c) => open[c.id] && !firstFailing.has(c.id)).map((c) => c.id);
+if (problems.length || recovering.length) {
   await sleep(RECHECK_AFTER_MS);
-  const again = new Set(problems.map((p) => p.id));
+  const again = new Set([...firstFailing, ...recovering]);
   problems = await runAll(checks.filter((c) => again.has(c.id)));
-  console.log(`re-check: ${again.size} re-checked, ${problems.length} still failing`);
+  const relapsed = problems.filter((p) => !firstFailing.has(p.id)).length;
+  console.log(`re-check: ${firstFailing.size} failures re-checked, ${problems.length - relapsed} still failing; ${recovering.length} recoveries re-checked, ${recovering.length - relapsed} confirmed`);
 }
 
 // ---- Compare with yesterday: new, still failing, recovered.

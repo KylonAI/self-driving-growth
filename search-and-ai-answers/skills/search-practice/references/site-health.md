@@ -5,7 +5,7 @@ Template: `code/automations/site-health-daily.ts`. Run it once a day (for exampl
 ## What the daily check watches
 
 - **Key URLs** (`KEY_URLS`): home page, main locale, pricing, docs, and redirects you rely on (http to https, www to apex). Fails on the wrong status or target, an empty page, error text in the visible page (`ERROR_TEXT`), missing required text (`mustContain`, e.g. `<header` so navigation is in the server HTML), or slower than 8 s. URLs marked `critical` are listed first.
-- **Pages paid traffic lands on** (`PAID_LANDINGS`): the exact ad URLs, UTM query included. Redirects are followed. Fails when the final page is not 200, when a redirect drops or changes any `utm_` tag (paid visits lose their campaign), or when the main call to action text is not in the visible page.
+- **Pages paid traffic lands on** (`PAID_LANDINGS`): the exact ad URLs, UTM query included. Each URL is its own check (two campaigns landing on the same page are two checks), labelled with the page and its `utm_campaign`. Redirects are followed. Fails when the final page is not 200, when a redirect drops or changes any `utm_` tag (paid visits lose their campaign), or when the main call to action text is not in the visible page.
 - **Redirects and short links** (`REDIRECTS`): must answer 3xx to the exact target (`to`) or a target prefix (`toPrefix`). `fallbackMarker` catches a short link service that still redirects but to its fallback address (its database is not answering, so clicks are not recorded). Probe a short link with a key that does not exist, so no real link's click count moves.
 - **sitemap.xml, robots.txt, llms.txt** under `SITE`: must answer 200 with the file itself, not an HTML page. The sitemap needs at least one `<loc>`; robots.txt must not block the whole site (`User-agent: *` with `Disallow: /`).
 - **Form and booking endpoints** (`FORM_CHECKS`, optional): GET, HEAD or OPTIONS only, never submitted.
@@ -13,7 +13,7 @@ Template: `code/automations/site-health-daily.ts`. Run it once a day (for exampl
 
 ## How it decides what is worth a message
 
-1. Every check runs once. Each failure is re-checked once 30 seconds later; only what fails twice counts.
+1. Every check runs once. Each failure is re-checked once 30 seconds later; only what fails twice counts. Each open failure that passed is re-checked the same way; only what passes twice counts as recovered, and one that fails the re-check stays open as still failing.
 2. If every HTTP check failed, it asks a control URL. No answer there means the checker has no network: the run fails visibly, nothing is posted and the saved state is kept.
 3. Failures are compared with yesterday's saved state: new, still failing (with the first date), or recovered. A recovery counts only when its check ran this time; a check removed from the configuration is dropped quietly.
 4. No failures and no recoveries: nothing is posted.
@@ -24,7 +24,7 @@ Template: `code/automations/site-health-daily.ts`. Run it once a day (for exampl
 **Site health check, 2026-12-01: 2 problems**
 
 New (failed twice, 30 s apart):
-- **Paid landing page https://acme.example/lp/spring**: the redirect to https://acme.example/spring drops utm_campaign: paid visits lose their campaign
+- **Paid landing page https://acme.example/lp/spring (utm_campaign spring)**: the redirect to https://acme.example/spring drops utm_campaign: paid visits lose their campaign
 
 Still failing:
 - **Redirect https://acme.example/demo-video**: answers 404 instead of redirecting (still failing since 2026-11-29)

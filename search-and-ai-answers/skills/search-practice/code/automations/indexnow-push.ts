@@ -131,7 +131,8 @@ async function post(text: string) {
 // Runs daily. Reads each site's sitemaps, compares every URL's <lastmod> with the last run, and submits the URLs that
 // are new, changed or gone to IndexNow, the one endpoint shared by Bing, Yandex, Seznam, Naver and other engines, so
 // they recrawl within a day. The first run per host only records a baseline. One message, and only when something was
-// submitted or a host failed. The single external write is the IndexNow submission; with DRY_RUN it is only logged.
+// submitted, a host failed or changed URLs were held back. The single external write is the IndexNow submission; with
+// DRY_RUN it is only logged.
 
 type Site = { host: string; sitemaps: string[] };
 // The hosts to push and their sitemaps (a sitemap index is followed). IndexNow takes URLs of one host per request, so
@@ -141,32 +142,55 @@ const SITES: Site[] = __SITES__;
 // Name of the environment variable (a workspace secret) that holds the IndexNow key, e.g. 'INDEXNOW_KEY'. The key itself
 // is never written in this file.
 const INDEXNOW_KEY_ENV = '__INDEXNOW_KEY_ENV__';
-// Where each site serves the key file; it must contain exactly the key. {host} and {key} are filled in. This is the
-// IndexNow default; change it only if your sites serve the file elsewhere, e.g. 'https://{host}/.well-known/{key}.txt'.
+// Where each site serves the key file; it must contain exactly the key. {host} and {key} are filled in. Keep the key file
+// at the root of each host (the IndexNow default below): a key file under a path only covers URLs under that same path
+// (a key at https://{host}/docs/{key}.txt is valid for /docs/... URLs only), so engines reject every other URL of the host.
 const KEY_FILE_URL = 'https://{host}/{key}.txt';
 
 const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/IndexNow';
 const MAX_PER_REQUEST = 10_000; // the protocol's limit per submission
-const MAX_URLS_PER_RUN = 5_000; // per host; the rest wait in state for the next run
-const MAX_PENDING = 20_000; // per host; older waiting URLs beyond this are dropped
+const MAX_URLS_PER_RUN = 5_000; // per host; the rest wait in state for the next run, oldest first
+const MAX_PENDING = 20_000; // per host; when more are waiting, the oldest waiting URLs are dropped (the newest are kept)
 const MAX_SITEMAP_FILES = 25; // per host, sitemap index children included
 const MAX_URLS_PER_SITE = 50_000; // keeps the saved state small; a bigger sitemap stops that host with a note
 // A sitemap that suddenly loses this share of its URLs (and at least REMOVAL_GUARD_MIN) is treated as a broken build,
-// not a mass deletion: nothing is submitted for that host and its state is kept.
+// not a mass deletion: nothing is submitted for that host and its state is kept. When the same URLs stay gone for
+// REMOVAL_ACCEPT_RUNS runs in a row, the removal is taken as deliberate and submitted.
 const REMOVAL_GUARD_SHARE = 0.3;
 const REMOVAL_GUARD_MIN = 50;
+const REMOVAL_ACCEPT_RUNS = 3;
+// Some sitemaps stamp every URL with the build time, so every deploy "changes" every page. When more than
+// STAMP_CHANGED_SHARE of the known URLs changed (and at least STAMP_MIN) and STAMP_SAME_SHARE of them carry one and the
+// same lastmod, the changed URLs are held back (not submitted) and the message says why; new and removed URLs still go.
+const STAMP_CHANGED_SHARE = 0.5;
+const STAMP_SAME_SHARE = 0.8;
+const STAMP_MIN = 20;
 const EXAMPLES = 5; // example URLs per host in the message
 const USER_AGENT = 'IndexNowPush/1.0';
 
-type HostState = { lastmod: Record<string, string>; baselineAt: string; lastPushAt?: string; pending?: string[] };
+// removalGuard: the removed set the guard last held back (count and fingerprint) and how many runs in a row saw it.
+type HostState = {
+  lastmod: Record<string, string>; baselineAt: string; lastPushAt?: string; pending?: string[];
+  removalGuard?: { count: number; fingerprint: string; runs: number; since: string };
+};
 type Saved = { hosts: Record<string, HostState> };
 type Outcome = {
   host: string;
   kind: 'baseline' | 'unchanged' | 'submitted' | 'failed';
   total: number; added: number; changed: number; removed: number; carried: number; sent: number; waiting: number;
+  held: number; // changed URLs held back because the sitemap looks build-stamped
   examples: string[];
   note?: string;
 };
+const emptyOutcome = (host: string): Outcome => ({ host, kind: 'failed', total: 0, added: 0, changed: 0, removed: 0, carried: 0, sent: 0, waiting: 0, held: 0, examples: [] });
+
+/** A short fingerprint of a URL set (FNV-1a over the sorted URLs), so the state need not keep the whole set. */
+function fingerprint(urls: string[]): string {
+  let h = 0x811c9dc5;
+  const s = [...urls].sort().join('\n');
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return `${urls.length}:${h.toString(16)}`;
+}
 
 // ---------- reading ----------
 
@@ -256,35 +280,67 @@ async function submit(host: string, key: string, keyLocation: string, urls: stri
 
 async function runSite(site: Site, prev: HostState | undefined, key: string | undefined): Promise<{ outcome: Outcome; next?: HostState }> {
   const host = site.host.toLowerCase();
-  const o: Outcome = { host, kind: 'failed', total: 0, added: 0, changed: 0, removed: 0, carried: 0, sent: 0, waiting: 0, examples: [] };
+  const o = emptyOutcome(host);
   let now: Record<string, string>;
   try { now = await readSitemaps(site); } catch (e) { o.note = `${String((e as any)?.message ?? e)}; nothing submitted, state kept`; return { outcome: o }; }
   // IndexNow rejects a request holding another host's URLs, so those are left out.
   const offHost = Object.keys(now).filter((u) => hostOf(u) !== host);
   for (const u of offHost) delete now[u];
   o.total = Object.keys(now).length;
-  const offNote = offHost.length ? `${offHost.length} URLs on other hosts skipped` : '';
+  if (offHost.length && !o.total) {
+    // Usually www against the bare domain: recording an empty baseline would hide every later change.
+    o.note = `all ${offHost.length} sitemap URLs are on another host (${[...new Set(offHost.map(hostOf))].slice(0, 2).join(', ') || 'unreadable'}), none on ${host}; set the host in SITES to the one the sitemap uses; nothing submitted, state kept`;
+    return { outcome: o };
+  }
+  const notes: string[] = offHost.length ? [`${offHost.length} URLs on other hosts skipped`] : [];
 
   if (!prev) {
     o.kind = 'baseline';
-    o.note = [`baseline of ${o.total} URLs recorded, nothing submitted`, offNote].filter(Boolean).join('; ');
+    o.note = [`baseline of ${o.total} URLs recorded, nothing submitted`, ...notes].join('; ');
     return { outcome: o, next: { lastmod: now, baselineAt: NOW.toISOString() } };
   }
 
+  const known = Object.keys(prev.lastmod).length;
   const added = Object.keys(now).filter((u) => !(u in prev.lastmod));
   const changed = Object.keys(now).filter((u) => u in prev.lastmod && now[u] && now[u] !== prev.lastmod[u]);
   const removed = Object.keys(prev.lastmod).filter((u) => !(u in now));
   Object.assign(o, { added: added.length, changed: changed.length, removed: removed.length, carried: prev.pending?.length ?? 0 });
-  if (removed.length >= Math.max(REMOVAL_GUARD_MIN, Object.keys(prev.lastmod).length * REMOVAL_GUARD_SHARE)) {
-    o.note = `${removed.length} of ${Object.keys(prev.lastmod).length} URLs left the sitemap at once, looks like a broken build; nothing submitted, state kept`;
-    return { outcome: o };
+  // The guard state lives only while the same removal is being held back; any other run clears it.
+  const { removalGuard: lastGuard, ...base } = prev;
+  if (removed.length >= Math.max(REMOVAL_GUARD_MIN, known * REMOVAL_GUARD_SHARE)) {
+    const fp = fingerprint(removed);
+    const runs = lastGuard?.fingerprint === fp ? lastGuard.runs + 1 : 1;
+    if (runs < REMOVAL_ACCEPT_RUNS) {
+      o.note = `${removed.length} of ${known} URLs left the sitemap at once, looks like a broken build; nothing submitted, state kept ` +
+        `(run ${runs} of ${REMOVAL_ACCEPT_RUNS}: if the same URLs are still gone ${REMOVAL_ACCEPT_RUNS - runs === 1 ? 'next run' : `for ${REMOVAL_ACCEPT_RUNS - runs} more runs`}, the removal is taken as deliberate and submitted)`;
+      return { outcome: o, next: { ...base, removalGuard: { count: removed.length, fingerprint: fp, runs, since: runs > 1 && lastGuard ? lastGuard.since : TODAY } } };
+    }
+    notes.push(`${removed.length} removed URLs accepted as a deliberate removal after ${runs} runs in a row (held back since ${lastGuard?.since ?? TODAY})`);
   }
 
-  const all = [...new Set([...(prev.pending ?? []), ...added, ...changed, ...removed])];
-  if (!all.length) { o.kind = 'unchanged'; o.note = offNote || undefined; return { outcome: o, next: { ...prev, lastmod: now, pending: [] } }; }
+  // A sitemap that stamps every URL with the build time makes every page look changed on each deploy.
+  let sendChanged = changed;
+  if (changed.length >= STAMP_MIN && changed.length > known * STAMP_CHANGED_SHARE) {
+    const counts = new Map<string, number>();
+    for (const u of changed) counts.set(now[u], (counts.get(now[u]) ?? 0) + 1);
+    const [stamp, n] = [...counts].sort((x, y) => y[1] - x[1])[0];
+    if (n >= changed.length * STAMP_SAME_SHARE) {
+      o.held = changed.length;
+      sendChanged = [];
+      notes.push(`${changed.length} changed URLs held back and not submitted: ${n} of them carry the same lastmod (${short(stamp, 30)}), which looks like a build time stamp, not real edits; new and removed URLs still go. Give each page its real last-edit date in the sitemap`);
+    }
+  }
+
+  // Oldest first: URLs waiting from earlier runs, then this run's new, changed and removed URLs.
+  const all = [...new Set([...(prev.pending ?? []), ...added, ...sendChanged, ...removed])];
+  if (!all.length) { o.kind = 'unchanged'; o.note = notes.join('; ') || undefined; return { outcome: o, next: { ...base, lastmod: now, pending: [] } }; }
 
   const batch = all.slice(0, MAX_URLS_PER_RUN);
-  const rest = all.slice(MAX_URLS_PER_RUN, MAX_URLS_PER_RUN + MAX_PENDING);
+  let rest = all.slice(MAX_URLS_PER_RUN);
+  if (rest.length > MAX_PENDING) {
+    notes.push(`${rest.length - MAX_PENDING} of the oldest waiting URLs dropped (more than ${MAX_PENDING} waiting)`);
+    rest = rest.slice(rest.length - MAX_PENDING); // keep the newest
+  }
   if (!key) { o.note = `no IndexNow key in the environment variable ${INDEXNOW_KEY_ENV}; ${all.length} URLs not submitted, state kept`; return { outcome: o }; }
   const keyLocation = KEY_FILE_URL.replace('{host}', host).replace('{key}', key);
   // Engines fetch the key file to prove the site owns the key; without it every submission is rejected.
@@ -301,15 +357,17 @@ async function runSite(site: Site, prev: HostState | undefined, key: string | un
   o.sent = batch.length;
   o.waiting = rest.length;
   // Examples favour new, then changed, then removed pages, so the message shows a bit of each.
-  o.examples = [...new Set([...added.slice(0, 2), ...changed.slice(0, 2), ...removed.slice(0, 1), ...batch])].filter((u) => batch.includes(u)).slice(0, EXAMPLES);
-  o.note = offNote || undefined;
-  return { outcome: o, next: { ...prev, lastmod: now, lastPushAt: NOW.toISOString(), pending: rest } };
+  o.examples = [...new Set([...added.slice(0, 2), ...sendChanged.slice(0, 2), ...removed.slice(0, 1), ...batch])].filter((u) => batch.includes(u)).slice(0, EXAMPLES);
+  o.note = notes.join('; ') || undefined;
+  return { outcome: o, next: { ...base, lastmod: now, lastPushAt: NOW.toISOString(), pending: rest } };
 }
 
 // ---------- run ----------
 
 const prev = (await lastState()) as Saved | null;
-const next: Saved = { hosts: { ...(prev?.hosts ?? {}) } };
+// Hosts no longer in SITES are dropped from the state, so it does not grow with every host ever listed.
+const configured = new Set(SITES.map((s) => s.host.toLowerCase()));
+const next: Saved = { hosts: Object.fromEntries(Object.entries(prev?.hosts ?? {}).filter(([h]) => configured.has(h))) };
 const key = (process.env[INDEXNOW_KEY_ENV] ?? '').trim() || undefined;
 const outcomes: Outcome[] = [];
 
@@ -317,17 +375,18 @@ for (const site of SITES) {
   const host = site.host.toLowerCase();
   let r: { outcome: Outcome; next?: HostState };
   try { r = await runSite(site, prev?.hosts?.[host], key); } catch (e) {
-    r = { outcome: { host, kind: 'failed', total: 0, added: 0, changed: 0, removed: 0, carried: 0, sent: 0, waiting: 0, examples: [], note: `unexpected error: ${short((e as any)?.message ?? e, 160)}` } };
+    r = { outcome: { ...emptyOutcome(host), note: `unexpected error: ${short((e as any)?.message ?? e, 160)}` } };
   }
   if (r.next) next.hosts[host] = r.next; // a failed host keeps last run's state, so its changes are found again next time
   outcomes.push(r.outcome);
   const o = r.outcome;
-  console.log(`${host}: ${o.kind}, ${o.total} URLs, new ${o.added}, changed ${o.changed}, removed ${o.removed}, carried ${o.carried}, sent ${o.sent}, waiting ${o.waiting}${o.note ? `; ${o.note}` : ''}`);
+  console.log(`${host}: ${o.kind}, ${o.total} URLs, new ${o.added}, changed ${o.changed}, removed ${o.removed}, carried ${o.carried}, sent ${o.sent}, waiting ${o.waiting}, held ${o.held}${o.note ? `; ${o.note}` : ''}`);
 }
 
 const submitted = outcomes.filter((o) => o.kind === 'submitted');
 const failed = outcomes.filter((o) => o.kind === 'failed');
-if (submitted.length || failed.length) {
+const heldOnly = outcomes.filter((o) => o.kind === 'unchanged' && o.held); // nothing to send, but the sitemap needs a fix
+if (submitted.length || failed.length || heldOnly.length) {
   const sent = submitted.reduce((n, o) => n + o.sent, 0);
   const verb = DRY_RUN ? 'would submit' : 'submitted';
   const head = `**IndexNow, ${TODAY}:** ${sent ? `${verb} ${sent} URLs on ${submitted.length} host${submitted.length > 1 ? 's' : ''}` : 'nothing submitted'}` +
@@ -339,6 +398,7 @@ if (submitted.length || failed.length) {
     lines.push(`- **${o.host}**: ${o.sent} ${DRY_RUN ? 'to send' : 'sent'} (${parts.join(', ')})${o.waiting ? `, ${o.waiting} waiting for the next run` : ''}${o.note ? `; ${o.note}` : ''}`);
     for (const u of o.examples) lines.push(`  - ${u}`);
   }
+  for (const o of heldOnly) lines.push(`- **${o.host}**: nothing to send; ${o.note}`);
   for (const o of failed) lines.push(`- **${o.host}**: failed, ${o.note ?? 'unknown error'}`);
   await post(lines.join('\n'));
 }
