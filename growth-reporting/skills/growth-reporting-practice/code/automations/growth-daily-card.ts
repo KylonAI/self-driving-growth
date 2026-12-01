@@ -130,8 +130,9 @@ async function post(text: string) {
 // Growth daily card: one short message a day with yesterday's signups, activations, paid conversions and revenue, in
 // total and by channel (paid, organic search, social, referral, direct, other), each against the same weekday last week
 // and the trailing 7-day average, plus one or two plain-language lines on what moved and the most likely reason.
-// The movers and their likely drivers are computed in code; a tool-free model call only puts them into words, and any
-// sentence carrying a number that is not in the computed facts is dropped.
+// The movers and their likely drivers are computed in code. A tool-free model call only puts them into words, and it
+// never writes a number: it gets named facts and writes sentences with slot tokens such as {m1.now}, which code fills
+// in. A sentence with a digit or a number word outside the slots is dropped (see fillSlots).
 // Schedule: cron "10 9 * * *" in TIME_ZONE. Guide: ../../references/growth-daily-card.md.
 // Read only: product analytics (PostHog HogQL) and last run's state. Writes one message a day.
 
@@ -148,7 +149,7 @@ const REVENUE_EVENT = '__REVENUE_EVENT__'; // e.g. 'payment_succeeded'; '' leave
 const REVENUE_PROPERTY = '__REVENUE_PROPERTY__'; // numeric property on REVENUE_EVENT, e.g. 'amount'
 const REVENUE_DIVISOR = 1; // 100 when REVENUE_PROPERTY is in cents
 const CURRENCY = '__CURRENCY__'; // label only, e.g. 'USD'; revenue in several currencies is summed as is
-const OUR_HOSTS: string[] = __OUR_HOSTS__; // e.g. ['northwind.example', 'www.northwind.example', 'app.northwind.example']
+const OUR_HOSTS: string[] = __OUR_HOSTS__; // e.g. ['northwind.example']; subdomains (app., www., docs.) count as yours too
 const TEAM_EMAIL_DOMAINS: string[] = __TEAM_EMAIL_DOMAINS__; // e.g. ['northwind.example']: left out of every count
 
 const NEW_WITHIN_DAYS = 90; // "first time" means the first in this many days before the window
@@ -156,12 +157,19 @@ const MIN_MOVE = 3; // a count must move at least this much against the 7-day av
 const MIN_MOVE_SHARE = 0.25; // and at least this share of the average (revenue uses the share alone)
 const MAX_MOVES = 3; // moves handed to the model; it writes one or two lines over them
 const MAX_ROWS = 10_000;
-const CLICK_IDS = ['gclid', 'gbraid', 'wbraid', 'fbclid', 'msclkid', 'ttclid', 'li_fat_id', 'twclid', 'dclid'];
+// Ad click ids as PostHog stores them on the person ($initial_<id>). Any one of them makes the first touch Paid.
+const CLICK_IDS = ['gclid', 'gbraid', 'wbraid', 'gad_source', 'fbclid', 'msclkid', 'ttclid', 'li_fat_id', 'twclid', 'dclid', 'rdt_cid', 'sccid', 'ScCid', 'epik'];
 const PAID_MEDIUMS = /^(cpc|ppc|paid|paidsearch|paid_search|paid[_-]?social|cpm|cpv|display|ads?)$/i;
-const SEARCH_HOSTS = /(^|\.)(google|bing|duckduckgo|yahoo|baidu|ecosia|yandex|naver|brave|startpage|qwant)\.[a-z.]+$/i;
+// Search engines: only the engine's own host (google.com, www.google.co.uk, search.brave.com, the Google app), so Gmail,
+// Google Docs and the Gmail app (mail.google.com, docs.google.com, com.google.android.gm) never count as search.
+const SEARCH_HOSTS = /^(?:www\.|search\.|m\.|m\.search\.)?(?:google|bing|duckduckgo|yahoo|baidu|ecosia|yandex|naver|brave|startpage|qwant)\.[a-z]{2,3}(?:\.[a-z]{2})?$|^com\.google\.android\.googlequicksearchbox$/i;
+// Webmail and mail apps: a link in an email, so Other, like tagged email links.
+const MAIL_HOSTS = /^(?:(?:web)?mail\.|inbox\.google\.com$|com\.google\.android\.gm$|com\.microsoft\.office\.outlook$|com\.yahoo\.mobile\.client\.android\.mail$|outlook\.(?:live|office|office365)\.com$|app\.fastmail\.com$)/i;
 const SOCIAL_HOSTS = /(^|\.)(t\.co|x\.com|twitter\.com|linkedin\.com|lnkd\.in|facebook\.com|fb\.com|instagram\.com|reddit\.com|youtube\.com|tiktok\.com|threads\.net|pinterest\.com|news\.ycombinator\.com)$/i;
 const SOCIAL_SOURCES = /^(x|twitter|linkedin|facebook|fb|instagram|ig|reddit|youtube|yt|tiktok|threads|pinterest|social)$/i;
-const AUTH_HOSTS = /(^|\.)(accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|appleid\.apple\.com|github\.com|auth0\.com|okta\.com)$/i;
+// Sign-in pages a visitor passes through on the way in (the real source was lost). github.com is not here: a link from
+// GitHub is a referral.
+const AUTH_HOSTS = /(^|\.)(accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|appleid\.apple\.com|auth0\.com|okta\.com)$/i;
 const CHANNELS = ['Paid', 'Organic search', 'Social', 'Referral', 'Direct', 'Other'] as const;
 
 // ---------- product analytics ----------
@@ -182,51 +190,65 @@ async function hogql(sql: string): Promise<{ rows: any[][]; truncated: boolean }
   }
   throw new Error('analytics query failed 3 times');
 }
-const safe = (s: string) => String(s).replace(/[^A-Za-z0-9._$\-]/g, '');
+/** A HogQL string literal: backslash and single quote escaped, nothing else changed (event names may hold spaces). */
+const lit = (s: string) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 const DAY = 86_400_000;
 const addDays = (ymd: string, n: number) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
 const localYmd = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
 const weekdayOf = (ymd: string) => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
 const prettyDay = (ymd: string) => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const tick = (s: string) => '`' + String(s).replace(/`/g, '') + '`';
 
-const TZ = TIME_ZONE.replace(/[^A-Za-z0-9_/+\-]/g, '') || 'UTC';
-const localDay = (col: string) => `toString(toDate(toTimeZone(${col}, '${TZ}')))`;
-const prop = (name: string) => `ifNull(toString(person.properties.${safe(name)}), '')`;
-const team = TEAM_EMAIL_DOMAINS.map((d) => `not (ifNull(person.properties.email, '') ilike '%@${safe(d)}')`).join(' and ') || '1';
+const TZ = lit(TIME_ZONE.replace(/[^A-Za-z0-9_/+\-]/g, '') || 'UTC');
+const localDay = (col: string) => `toString(toDate(toTimeZone(${col}, ${TZ})))`;
+const inDays = (col: string, start: string, end: string) => `toDate(toTimeZone(${col}, ${TZ})) >= toDate('${start}') and toDate(toTimeZone(${col}, ${TZ})) < toDate('${end}')`;
+const prop = (name: string) => `ifNull(toString(person.properties[${lit(name)}]), '')`;
+const team = TEAM_EMAIL_DOMAINS.map((d) => `not endsWith(lower(ifNull(toString(person.properties.email), '')), ${lit('@' + d.trim().toLowerCase())})`).join(' and ') || '1';
 // First-touch inputs for the channel, from the person's initial properties (set once, on their first visit).
 const CH = [prop('$initial_utm_source'), prop('$initial_utm_medium'), prop('$initial_referring_domain'),
   `if(${CLICK_IDS.map((k) => `${prop('$initial_' + k)} != ''`).join(' or ')}, 1, 0)`];
+const timeRange = (start: string, end: string) => `timestamp >= toDateTime('${start} 00:00:00', 'UTC') and timestamp < toDateTime('${addDays(end, 1)} 00:00:00', 'UTC')`;
 
 /** Rows [day, src, med, ref, clk, n, revenue] for people whose FIRST time doing all `events` (within NEW_WITHIN_DAYS)
  *  falls on a local day in [start, end). */
 function firstsSql(events: string[], start: string, end: string) {
-  const ev = events.map(safe);
-  const at = ev.length === 1 ? `min(timestamp)` : `greatest(${ev.map((e) => `minIf(timestamp, event = '${e}')`).join(', ')})`;
+  const at = events.length === 1 ? `min(timestamp)` : `greatest(${events.map((e) => `minIf(timestamp, event = ${lit(e)})`).join(', ')})`;
   return `select ${localDay('at')} d, c0, c1, c2, c3, count() n, 0 from (
   select person_id, ${at} at, ${CH.map((c, i) => `argMin(${c}, timestamp) c${i}`).join(', ')}
-  from events where event in (${ev.map((e) => `'${e}'`).join(', ')}) and ${team}
-    and timestamp >= toDateTime('${addDays(start, -NEW_WITHIN_DAYS)} 00:00:00', 'UTC') and timestamp < toDateTime('${addDays(end, 1)} 00:00:00', 'UTC')
-  group by person_id having ${ev.map((e) => `countIf(event = '${e}') > 0`).join(' and ')}
+  from events where event in (${events.map(lit).join(', ')}) and ${team} and ${timeRange(addDays(start, -NEW_WITHIN_DAYS), end)}
+  group by person_id having ${events.map((e) => `countIf(event = ${lit(e)}) > 0`).join(' and ')}
 ) as f
-where toDate(toTimeZone(at, '${TZ}')) >= toDate('${start}') and toDate(toTimeZone(at, '${TZ}')) < toDate('${end}')
+where ${inDays('at', start, end)}
 group by d, c0, c1, c2, c3 limit ${MAX_ROWS}`;
 }
-/** Rows [day, src, med, ref, clk, people, revenue] for every `event` on a local day in [start, end). */
+/** Rows [day, src, med, ref, clk, people, revenue] for every `event` on a local day in [start, end). Each person gets one
+ *  channel per day (from their first event that day) before counting, so nobody counts twice in a day. */
 function eventsSql(event: string, start: string, end: string, revenueProp = '') {
-  const rev = revenueProp ? `sum(ifNull(toFloat(properties.${safe(revenueProp)}), 0))` : '0';
-  return `select ${localDay('timestamp')} d, ${CH.map((c, i) => `${c} c${i}`).join(', ')}, uniq(person_id) n, ${rev}
-from events where event = '${safe(event)}' and ${team}
-  and timestamp >= toDateTime('${addDays(start, -1)} 00:00:00', 'UTC') and timestamp < toDateTime('${addDays(end, 1)} 00:00:00', 'UTC')
-  and toDate(toTimeZone(timestamp, '${TZ}')) >= toDate('${start}') and toDate(toTimeZone(timestamp, '${TZ}')) < toDate('${end}')
-group by d, c0, c1, c2, c3 limit ${MAX_ROWS}`;
+  const rev = revenueProp ? `sum(ifNull(toFloat(properties[${lit(revenueProp)}]), 0))` : '0';
+  return `select d, c0, c1, c2, c3, count() n, sum(r) from (
+  select person_id, ${localDay('timestamp')} d, ${CH.map((c, i) => `argMin(${c}, timestamp) c${i}`).join(', ')}, ${rev} r
+  from events where event = ${lit(event)} and ${team} and ${timeRange(addDays(start, -1), end)} and ${inDays('timestamp', start, end)}
+  group by person_id, d
+) as e group by d, c0, c1, c2, c3 limit ${MAX_ROWS}`;
+}
+/** Configured events with no rows at all in the NEW_WITHIN_DAYS days up to `end`: shown as "no data", never as 0. A
+ *  failed check is logged and skipped (the metric queries still run). */
+async function eventsWithoutData(events: string[], end: string): Promise<Set<string>> {
+  const list = [...new Set(events.filter(Boolean))];
+  try {
+    const { rows } = await hogql(`select event, count() from events where event in (${list.map(lit).join(', ')}) and ${timeRange(addDays(end, -NEW_WITHIN_DAYS), end)} group by event`);
+    const found = new Set(rows.filter((r) => (num(r[1]) ?? 0) > 0).map((r) => String(r[0])));
+    return new Set(list.filter((e) => !found.has(e)));
+  } catch (e) { console.error('event check skipped:', short((e as any)?.message ?? e, 120)); return new Set(); }
 }
 
 // ---------- channels ----------
 const hostOf = (v: string) => {
   if (!v || v === '$direct') return '';
-  try { return new URL(/^[a-z]+:\/\//i.test(v) ? v : 'https://' + v).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; }
+  try { return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : 'https://' + v).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; }
 };
-const OURS = new Set(OUR_HOSTS.map((h) => h.replace(/^www\./, '').toLowerCase()));
+const OURS = OUR_HOSTS.map((h) => h.trim().replace(/^www\./, '').toLowerCase()).filter(Boolean);
+const isOurs = (h: string) => OURS.some((o) => h === o || h.endsWith('.' + o)); // subdomains are yours too
 /** One channel from first-touch UTMs, click ids and referrer. Own-site and sign-in referrers count as Direct (the real
  *  source was lost on the way); so does a person with no web visit recorded. */
 function channelOf(src: string, med: string, ref: string, clk: number): (typeof CHANNELS)[number] {
@@ -238,7 +260,8 @@ function channelOf(src: string, med: string, ref: string, clk: number): (typeof 
     if (/referral|affiliate|partner/.test(m)) return 'Referral';
     return 'Other'; // email, newsletters, creators and other tagged links
   }
-  if (!h || OURS.has(h) || AUTH_HOSTS.test(h)) return 'Direct';
+  if (!h || isOurs(h) || AUTH_HOSTS.test(h)) return 'Direct';
+  if (MAIL_HOSTS.test(h)) return 'Other';
   if (SEARCH_HOSTS.test(h)) return 'Organic search';
   if (SOCIAL_HOSTS.test(h)) return 'Social';
   return 'Referral';
@@ -271,14 +294,28 @@ const moved = (c: Cmp, money: boolean) => {
 };
 const fmt = (x: number, money: boolean) => (money ? `${CURRENCY ? CURRENCY + ' ' : ''}${Math.round(x).toLocaleString('en-US')}` : r1(x).toLocaleString('en-US'));
 const pctVs = (a: number, b: number) => (b ? `${a >= b ? '+' : ''}${Math.round(((a - b) / b) * 100)}%` : a ? 'new' : '=');
+const pctAbs = (a: number, b: number) => `${Math.round(Math.abs((a - b) / b) * 100)}%`; // only called with b != 0
 
-/** Only sentences whose every number appears in the facts survive: the model may not invent numbers. */
-function keepGrounded(text: string, facts: unknown): string {
-  const allowed = new Set<string>(['1', '2', '3', '4', '7']);
-  for (const t of JSON.stringify(facts).match(/\d+(?:\.\d+)?/g) ?? []) { allowed.add(t); allowed.add(String(Math.round(Number(t)))); }
-  return text.split(/(?<=[.!?])\s+/).filter((sentence) => /[.!?]$/.test(sentence) && // a cut-off last sentence is dropped
-    (sentence.replace(/,(?=\d{3})/g, '').match(/\d+(?:\.\d+)?/g) ?? []).every((n) => allowed.has(n) || allowed.has(String(Number(n))))).join(' ');
+// ---------- fact slots ----------
+// Number words the model may not write: every number in its text comes from a slot.
+const NUMBER_WORDS = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|dozens?|twice|thrice|double[sd]?|doubling|triple[sd]?|tripling|quadruple[sd]?|half|halves|halved|halving|quarters?|thirds?|\w*fold|percent(?:age)?s?|pct)\b/i;
+const SLOT = /\{([A-Za-z0-9_.]+)\}/g;
+/** The model never writes a number. It gets named facts (`slots`, each a value code computed and formatted) and writes
+ *  sentences with slot tokens such as {m1.now}; code fills them in. A sentence is dropped when it has a digit, a % sign
+ *  or a number word ("twice", "double", "half", "three times") outside its slots, names a slot that does not exist, or
+ *  has no closing punctuation (cut off). The rest goes through cleanModelText before the slots are filled. */
+function fillSlots(text: unknown, slots: Record<string, string>): string {
+  const has = (n: string) => Object.prototype.hasOwnProperty.call(slots, n);
+  const kept = (typeof text === 'string' ? text : '').split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => {
+    if (!/[.!?]$/.test(x) || [...x.matchAll(SLOT)].some((m) => !has(m[1]))) return false;
+    const rest = x.replace(SLOT, ' ');
+    return !/[\p{N}%{}]/u.test(rest) && !NUMBER_WORDS.test(rest);
+  }).join(' ');
+  const vals: string[] = [];
+  const marked = kept.replace(SLOT, (_m, n: string) => `\uE000${String.fromCharCode(0xE100 + vals.push(slots[n]) - 1)}\uE001`);
+  return cleanModelText(marked).replace(/\uE000([\s\S])\uE001/g, (_m, c: string) => vals[c.charCodeAt(0) - 0xE100] ?? '');
 }
+const SLOT_RULES = 'Write every number only as a slot token copied exactly from "slots", for example {m1.now}; code replaces each token with its value. Never write a digit, a % sign or a number word yourself (one, two, twice, double, half, three times, percent and so on): a sentence that does is deleted. Use the value shown for a slot to choose your words (rose, fell), and only use a slot for what its name says.';
 
 // ---------- run ----------
 async function main() {
@@ -288,33 +325,49 @@ async function main() {
   const prev = await lastState();
   if (prev?.lastDay === day) { console.log(`card for ${day} already posted`); return; }
 
-  type M = { key: string; label: string; unit: string; money: boolean; sql: string; revenue: boolean };
+  type M = { key: string; label: string; unit: string; money: boolean; events: string[]; sql: string; revenue: boolean };
   const metrics: M[] = [
-    { key: 'signups', label: 'Signups', unit: 'signups', money: false, sql: firstsSql([SIGNUP_EVENT], start, end), revenue: false },
-    ...(ACTIVATION_EVENTS.length ? [{ key: 'activations', label: 'Activations', unit: 'activated', money: false, sql: firstsSql(ACTIVATION_EVENTS, start, end), revenue: false }] : []),
-    ...(CONVERSION_EVENT ? [{ key: 'conversions', label: 'Paid conversions', unit: 'paid', money: false, sql: eventsSql(CONVERSION_EVENT, start, end), revenue: false }] : []),
-    ...(REVENUE_EVENT && REVENUE_PROPERTY ? [{ key: 'revenue', label: 'Revenue', unit: '', money: true, sql: eventsSql(REVENUE_EVENT, start, end, REVENUE_PROPERTY), revenue: true }] : []),
+    { key: 'signups', label: 'Signups', unit: 'signups', money: false, events: [SIGNUP_EVENT], sql: firstsSql([SIGNUP_EVENT], start, end), revenue: false },
+    ...(ACTIVATION_EVENTS.length ? [{ key: 'activations', label: 'Activations', unit: 'activated', money: false, events: ACTIVATION_EVENTS, sql: firstsSql(ACTIVATION_EVENTS, start, end), revenue: false }] : []),
+    ...(CONVERSION_EVENT ? [{ key: 'conversions', label: 'Paid conversions', unit: 'paid', money: false, events: [CONVERSION_EVENT], sql: eventsSql(CONVERSION_EVENT, start, end), revenue: false }] : []),
+    ...(REVENUE_EVENT && REVENUE_PROPERTY ? [{ key: 'revenue', label: 'Revenue', unit: '', money: true, events: [REVENUE_EVENT], sql: eventsSql(REVENUE_EVENT, start, end, REVENUE_PROPERTY), revenue: true }] : []),
   ];
   const failed: string[] = [];
+  const noData = new Map<string, string>(); // metric key -> "no data for event ..." line
+  const empty = await eventsWithoutData(metrics.flatMap((m) => m.events), end);
+  for (const m of metrics) {
+    const gone = m.events.filter((e) => empty.has(e));
+    if (gone.length) noData.set(m.key, `${m.label}: no data for event ${gone.map(tick).join(', ')} in the last ${NEW_WITHIN_DAYS} days (check the event name).`);
+  }
   const series = new Map<string, Series>();
-  await pool(metrics, 2, async (m) => {
+  await pool(metrics.filter((m) => !noData.has(m.key)), 2, async (m) => {
     try {
       const { rows, truncated } = await hogql(m.sql);
       if (truncated) failed.push(`${m.label}: more than ${MAX_ROWS} rows, shown numbers are a floor`);
       series.set(m.key, toSeries(rows, m.revenue));
     } catch (e) { failed.push(`${m.label}: ${short((e as any)?.message ?? e, 120)}`); }
   });
-  console.log(`day ${day} (${TIME_ZONE}): read ${series.size} of ${metrics.length} metrics, failed ${failed.length}`);
+  console.log(`day ${day} (${TIME_ZONE}): read ${series.size} of ${metrics.length} metrics, no data ${noData.size}, failed ${failed.length}`);
 
   const wd = weekdayOf(day);
   const lines: string[] = [`**Growth, ${prettyDay(day)}** (${TIME_ZONE})`];
-  const facts: any = { day, weekday: wd, metrics: [] as any[], moves: [] as any[] };
+  // What the model may say: named values (slots) and plain context without numbers.
+  const slots: Record<string, string> = { avg_name: '7-day average' };
+  const context: any = { day: 'yesterday', weekday: wd, metrics: [] as any[], moves: [] as any[] };
+  const addCmp = (prefix: string, c: Cmp, money: boolean) => {
+    slots[`${prefix}.now`] = fmt(c.now, money); slots[`${prefix}.last_week`] = fmt(c.lastWeek, money); slots[`${prefix}.avg7`] = fmt(c.avg7, money);
+    slots[`${prefix}.change`] = fmt(Math.abs(c.now - c.avg7), money);
+    if (c.avg7) slots[`${prefix}.pct_vs_avg7`] = pctAbs(c.now, c.avg7);
+    if (c.lastWeek) slots[`${prefix}.pct_vs_last_week`] = pctAbs(c.now, c.lastWeek);
+  };
+  const dirOf = (a: number, b: number) => (a > b ? 'up' : a < b ? 'down' : 'flat');
   for (const m of metrics) {
     const s = series.get(m.key);
-    if (!s) { lines.push(`${m.label}: could not be read.`); continue; }
+    if (!s) { lines.push(noData.get(m.key) ?? `${m.label}: could not be read.`); continue; }
     const c = compare(s, day);
     lines.push(`${m.label}: **${fmt(c.now, m.money)}** (last ${wd} ${fmt(c.lastWeek, m.money)} ${pctVs(c.now, c.lastWeek)}, 7-day avg ${fmt(c.avg7, m.money)} ${pctVs(c.now, c.avg7)})`);
-    facts.metrics.push({ metric: m.label, ...c });
+    addCmp(m.key, c, m.money);
+    context.metrics.push({ metric: m.label, slots: m.key, vs_avg7: dirOf(c.now, c.avg7), vs_last_week: dirOf(c.now, c.lastWeek) });
   }
 
   // By channel: yesterday's counts, with the same weekday last week and the 7-day average for signups.
@@ -333,36 +386,55 @@ async function main() {
   }
 
   // What moved: totals and channels against the 7-day average, with the channel that carried most of each change.
+  type Move = { metric: string; key: string; money: boolean; scope: string; c: Cmp; change: number; driver: { channel: string; c: Cmp; change: number; share: number; capped: boolean } | null; signups: string | null };
+  const moves: Move[] = [];
+  const sigTotal = sig ? compare(sig, day) : null;
   for (const m of metrics) {
     const s = series.get(m.key); if (!s) continue;
     const t = compare(s, day);
     if (moved(t, m.money)) {
       const dir = Math.sign(t.now - t.avg7);
-      const drivers = CHANNELS.map((ch) => ({ channel: ch, ...compare(s, day, ch) }))
-        .map((x) => ({ ...x, change: r1(x.now - x.avg7) })).filter((x) => Math.sign(x.change) === dir)
+      const drivers = CHANNELS.map((ch) => ({ channel: ch, c: compare(s, day, ch) }))
+        .map((x) => ({ ...x, change: r1(x.c.now - x.c.avg7) })).filter((x) => Math.sign(x.change) === dir)
         .sort((a, b) => Math.abs(b.change) - Math.abs(a.change));
       const top = drivers[0];
-      facts.moves.push({
-        metric: m.label, scope: 'total', ...t, change: r1(t.now - t.avg7),
-        likelyDriver: top ? { channel: top.channel, now: top.now, avg7: top.avg7, change: top.change, shareOfChange: Math.round((top.change / (t.now - t.avg7)) * 100) } : null,
-        signupsMovedSameWay: m.key !== 'signups' && sig ? Math.sign(compare(sig, day).now - compare(sig, day).avg7) === dir : null,
+      // Share of the net change carried by the top channel. Above 100% means other channels moved the other way; it
+      // is capped at 100% and said so, instead of showing a share larger than the whole.
+      const raw = top ? (top.change / (t.now - t.avg7)) * 100 : 0;
+      moves.push({
+        metric: m.label, key: m.key, money: m.money, scope: 'total', c: t, change: r1(t.now - t.avg7),
+        driver: top ? { channel: top.channel, c: top.c, change: top.change, share: Math.min(100, Math.round(raw)), capped: raw > 100 } : null,
+        // Signups count as moving with it only when they moved past the same threshold, in the same direction.
+        signups: m.key === 'signups' || !sigTotal ? null : !moved(sigTotal, false) ? 'steady (within the usual range)' : Math.sign(sigTotal.now - sigTotal.avg7) === dir ? 'moved the same way' : 'moved the other way',
       });
     } else if (m.key === 'signups') {
       // Total steady, but a channel can still swing (one channel up, another down).
       for (const ch of CHANNELS) {
         const c = compare(s, day, ch);
-        if (moved(c, false)) facts.moves.push({ metric: m.label, scope: `channel ${ch}`, ...c, change: r1(c.now - c.avg7) });
+        if (moved(c, false)) moves.push({ metric: m.label, key: m.key, money: false, scope: `channel ${ch}`, c, change: r1(c.now - c.avg7), driver: null, signups: null });
       }
     }
   }
-  facts.moves = facts.moves.sort((a: any, b: any) => Math.abs(b.change / (b.avg7 || 1)) - Math.abs(a.change / (a.avg7 || 1))).slice(0, MAX_MOVES);
+  const top = moves.sort((a, b) => Math.abs(b.change / (b.c.avg7 || 1)) - Math.abs(a.change / (a.c.avg7 || 1))).slice(0, MAX_MOVES);
+  top.forEach((x, i) => {
+    const id = `m${i + 1}`;
+    addCmp(id, x.c, x.money);
+    const ctx: any = { id, metric: x.metric, scope: x.scope, direction: dirOf(x.c.now, x.c.avg7) };
+    if (x.driver) {
+      addCmp(`${id}.driver`, x.driver.c, x.money);
+      slots[`${id}.driver.share`] = `${x.driver.share}%`;
+      ctx.likely_driver = { channel: x.driver.channel, share_of_net_change: x.driver.capped ? 'capped at 100%: other channels moved the other way, so this channel alone moved more than the total' : 'as given' };
+    }
+    if (x.signups) ctx.signups = x.signups;
+    context.moves.push(ctx);
+  });
 
-  if (facts.moves.length) {
+  if (top.length) {
     const said = await modelText(
-      'You write one or two plain-language sentences for a daily growth message about yesterday (call it yesterday). You get computed numbers only. Say what moved most and the most likely reason, using only likelyDriver, signupsMovedSameWay and the channel moves given. Use only numbers that appear in the input, never compute new ones, never guess causes outside the data (no campaigns, launches or holidays unless named in the input). No headings, no lists, no links, no dashes between clauses. If a reason is not supported, say the cause is not visible in these numbers.',
-      facts);
-    const text = keepGrounded(cleanModelText(said ?? ''), facts);
-    const fallback = facts.moves.slice(0, 2).map((x: any) => `${x.metric}${x.scope === 'total' ? '' : ' from ' + x.scope.replace('channel ', '')} ${x.change > 0 ? 'up' : 'down'} ${Math.abs(x.change)} on the 7-day average${x.likelyDriver ? `, mostly ${x.likelyDriver.channel} (${x.likelyDriver.change > 0 ? '+' : ''}${x.likelyDriver.change})` : ''}.`).join(' ');
+      'You write one or two plain-language sentences for a daily growth message about yesterday (call it yesterday). Say what moved most and the most likely reason, using only likely_driver, signups and the channel moves given. Never guess causes outside the data (no campaigns, launches or holidays). No headings, no lists, no links, no dashes between clauses. If a reason is not supported, say the cause is not visible in these numbers. ' + SLOT_RULES,
+      { slots, context });
+    const text = fillSlots(said ?? '', slots);
+    const fallback = top.slice(0, 2).map((x) => `${x.metric}${x.scope === 'total' ? '' : ' from ' + x.scope.replace('channel ', '')} ${x.change > 0 ? 'up' : 'down'} ${fmt(Math.abs(x.change), x.money)} on the 7-day average${x.driver ? `, mostly ${x.driver.channel} (${x.driver.change > 0 ? '+' : '-'}${fmt(Math.abs(x.driver.change), x.money)}${x.driver.capped ? ', more than the net change: other channels moved the other way' : ''})` : ''}.`).join(' ');
     lines.push('', `**What moved**: ${text || fallback}`);
   } else if (sig) {
     lines.push('', `**What moved**: nothing beyond the usual day to day range (at least ${MIN_MOVE} and ${Math.round(MIN_MOVE_SHARE * 100)}% off the 7-day average).`);

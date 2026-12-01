@@ -1,6 +1,6 @@
 ---
 name: growth-reporting-practice
-description: Give a growth team one daily card and one weekly brief from product analytics, and catch the Automations that feed them when they break. A daily card with yesterday's signups, activations and paid conversions by channel against last week; a Monday brief with the funnel, the biggest movers with evidence, what is unknown, and three next steps for a person to decide; and a watchdog that posts when an Automation fails, is paused or stops finishing on time, and when it recovers. Includes a prompt for a weekly competitor go-to-market overview. Use when a team wants its growth numbers in one place every morning, or wants to know the moment a sync or report silently stops.
+description: Give a growth team one daily card and one weekly brief from product analytics, and catch the Automations that feed them when they break. A daily card with yesterday's signups, activations and paid conversions by channel against last week; a Monday brief with the funnel, the biggest movers with evidence, what is unknown, and three next steps for a person to decide; and a watchdog that posts when an Automation fails, is paused or misses a scheduled start, and when it recovers. Includes a prompt for a weekly competitor go-to-market overview. Use when a team wants its growth numbers in one place every morning, or wants to know the moment a sync or report silently stops.
 ---
 
 # Growth reporting
@@ -10,7 +10,7 @@ description: Give a growth team one daily card and one weekly brief from product
 The Automations in `code/automations/`, each saved as TypeScript with every `__PLACEHOLDER__` filled. They ship with `DRY_RUN = true`: run once, read the log, then switch it off and schedule it.
 - `growth-daily-card.ts`: daily card. See `references/growth-daily-card.md`.
 - `growth-weekly-brief.ts`: Monday brief. See `references/growth-weekly-brief.md`.
-- `automation-watchdog.ts`: every 30 minutes, failed, paused or stalled Automations. See `references/automation-watchdog.md`.
+- `automation-watchdog.ts`: every 30 minutes, failed, paused or stopped Automations. See `references/automation-watchdog.md`.
 
 Prompt in `prompts/`: `competitor-gtm-overview.md`.
 
@@ -26,5 +26,5 @@ Ask one thing at a time and build nothing until the team says yes:
 ## Rules the templates keep
 
 - Read only. The only writes are their own messages.
-- Numbers are computed in code; the model only writes sentences about them, and what it writes is cleaned so links come from code.
-- A source that fails is named as unavailable, never shown as zero.
+- Numbers are computed in code. The model never writes a number: it writes sentences with named fact slots (such as `{signups.now}`) that code fills in, a sentence with any other digit or number word is dropped, and what it writes is cleaned so links come from code.
+- A source that fails is named as unavailable, and an event with no data in 90 days as `no data for event <name>`, never shown as zero.

@@ -131,8 +131,8 @@ async function post(text: string) {
 // of the 4 weeks before it, for the funnel (visitors, signups, activated, paid), by channel, by top landing pages and by
 // top campaigns; the three biggest movers with their evidence; what is unknown (sources that failed, traffic with no
 // known source); and three concrete next steps for a person to decide. Every number is computed in code. A tool-free
-// model call only writes prose over those numbers: its text goes through cleanModelText, and any sentence carrying a
-// number that is not in the computed facts is dropped.
+// model call only writes prose, and it never writes a number: it gets named facts and writes sentences with slot tokens
+// such as {signups.last}, which code fills in. A sentence with a digit or a number word outside the slots is dropped.
 // Schedule: cron "30 8 * * 1" in TIME_ZONE. Guide: ../../references/growth-weekly-brief.md.
 // Read only: product analytics (PostHog HogQL) and last run's state. Writes one message a week.
 
@@ -150,7 +150,7 @@ const REVENUE_EVENT = '__REVENUE_EVENT__'; // e.g. 'payment_succeeded'; '' leave
 const REVENUE_PROPERTY = '__REVENUE_PROPERTY__'; // numeric property on REVENUE_EVENT, e.g. 'amount'
 const REVENUE_DIVISOR = 1; // 100 when REVENUE_PROPERTY is in cents
 const CURRENCY = '__CURRENCY__'; // label only, e.g. 'USD'; revenue in several currencies is summed as is
-const OUR_HOSTS: string[] = __OUR_HOSTS__; // e.g. ['northwind.example', 'www.northwind.example', 'app.northwind.example']
+const OUR_HOSTS: string[] = __OUR_HOSTS__; // e.g. ['northwind.example']; subdomains (app., www., docs.) count as yours too
 const TEAM_EMAIL_DOMAINS: string[] = __TEAM_EMAIL_DOMAINS__; // e.g. ['northwind.example']: left out of every count
 
 const NEW_WITHIN_DAYS = 90; // "first time" means the first in this many days before the window
@@ -158,12 +158,19 @@ const TOP_PAGES = 5; // landing pages and campaigns listed
 const MIN_MOVE = 5; // a mover changes by at least this many people against the 4-week average
 const MIN_BASE = 10; // a slice's change is scored against its 4-week average, never against less than this
 const MAX_ROWS = 50_000;
-const CLICK_IDS = ['gclid', 'gbraid', 'wbraid', 'fbclid', 'msclkid', 'ttclid', 'li_fat_id', 'twclid', 'dclid'];
+// Ad click ids as PostHog stores them on the page view. Any one of them makes the touch Paid.
+const CLICK_IDS = ['gclid', 'gbraid', 'wbraid', 'gad_source', 'fbclid', 'msclkid', 'ttclid', 'li_fat_id', 'twclid', 'dclid', 'rdt_cid', 'sccid', 'ScCid', 'epik'];
 const PAID_MEDIUMS = /^(cpc|ppc|paid|paidsearch|paid_search|paid[_-]?social|cpm|cpv|display|ads?)$/i;
-const SEARCH_HOSTS = /(^|\.)(google|bing|duckduckgo|yahoo|baidu|ecosia|yandex|naver|brave|startpage|qwant)\.[a-z.]+$/i;
+// Search engines: only the engine's own host (google.com, www.google.co.uk, search.brave.com, the Google app), so Gmail,
+// Google Docs and the Gmail app (mail.google.com, docs.google.com, com.google.android.gm) never count as search.
+const SEARCH_HOSTS = /^(?:www\.|search\.|m\.|m\.search\.)?(?:google|bing|duckduckgo|yahoo|baidu|ecosia|yandex|naver|brave|startpage|qwant)\.[a-z]{2,3}(?:\.[a-z]{2})?$|^com\.google\.android\.googlequicksearchbox$/i;
+// Webmail and mail apps: a link in an email, so Other, like tagged email links.
+const MAIL_HOSTS = /^(?:(?:web)?mail\.|inbox\.google\.com$|com\.google\.android\.gm$|com\.microsoft\.office\.outlook$|com\.yahoo\.mobile\.client\.android\.mail$|outlook\.(?:live|office|office365)\.com$|app\.fastmail\.com$)/i;
 const SOCIAL_HOSTS = /(^|\.)(t\.co|x\.com|twitter\.com|linkedin\.com|lnkd\.in|facebook\.com|fb\.com|instagram\.com|reddit\.com|youtube\.com|tiktok\.com|threads\.net|pinterest\.com|news\.ycombinator\.com)$/i;
 const SOCIAL_SOURCES = /^(x|twitter|linkedin|facebook|fb|instagram|ig|reddit|youtube|yt|tiktok|threads|pinterest|social)$/i;
-const AUTH_HOSTS = /(^|\.)(accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|appleid\.apple\.com|github\.com|auth0\.com|okta\.com)$/i;
+// Sign-in pages a visitor passes through on the way in (the real source was lost). github.com is not here: a link from
+// GitHub is a referral.
+const AUTH_HOSTS = /(^|\.)(accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|appleid\.apple\.com|auth0\.com|okta\.com)$/i;
 const CHANNELS = ['Paid', 'Organic search', 'Social', 'Referral', 'Direct', 'Other'] as const;
 
 // ---------- product analytics ----------
@@ -184,65 +191,76 @@ async function hogql(sql: string): Promise<{ rows: any[][]; truncated: boolean }
   }
   throw new Error('analytics query failed 3 times');
 }
-const safe = (s: string) => String(s).replace(/[^A-Za-z0-9._$\-]/g, '');
+/** A HogQL string literal: backslash and single quote escaped, nothing else changed (event names may hold spaces). */
+const lit = (s: string) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 const DAY = 86_400_000;
 const addDays = (ymd: string, n: number) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
 const localYmd = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
 const pretty = (ymd: string) => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const tick = (s: string) => '`' + String(s).replace(/`/g, '') + '`';
 
-const TZ = TIME_ZONE.replace(/[^A-Za-z0-9_/+\-]/g, '') || 'UTC';
-const weekOf = (col: string) => `toString(toStartOfWeek(toDate(toTimeZone(${col}, '${TZ}')), 1))`; // the Monday
-const inWindow = (col: string, start: string, end: string) => `toDate(toTimeZone(${col}, '${TZ}')) >= toDate('${start}') and toDate(toTimeZone(${col}, '${TZ}')) < toDate('${end}')`;
-const prop = (name: string) => `ifNull(toString(person.properties.${safe(name)}), '')`;
-const team = TEAM_EMAIL_DOMAINS.map((d) => `not (ifNull(person.properties.email, '') ilike '%@${safe(d)}')`).join(' and ') || '1';
-// First touch, from the person's initial properties: utm source, medium, referrer, click id, landing path, campaign.
-const DIMS = [prop('$initial_utm_source'), prop('$initial_utm_medium'), prop('$initial_referring_domain'),
-  `if(${CLICK_IDS.map((k) => `${prop('$initial_' + k)} != ''`).join(' or ')}, 1, 0)`, prop('$initial_pathname'), prop('$initial_utm_campaign')];
-const DIM_COLS = DIMS.map((_, i) => `c${i}`).join(', ');
-// The same inputs from the page view itself. Anonymous visitors often have no person properties at all (analytics set to
-// build person profiles for identified users only), so visitors are classified by their first page view of the week.
-const ev = (name: string) => `ifNull(toString(properties.${safe(name)}), '')`;
+const TZ = lit(TIME_ZONE.replace(/[^A-Za-z0-9_/+\-]/g, '') || 'UTC');
+const weekOf = (col: string) => `toString(toStartOfWeek(toDate(toTimeZone(${col}, ${TZ})), 1))`; // the Monday
+const inWindow = (col: string, start: string, end: string) => `toDate(toTimeZone(${col}, ${TZ})) >= toDate('${start}') and toDate(toTimeZone(${col}, ${TZ})) < toDate('${end}')`;
+const timeRange = (start: string, end: string) => `timestamp >= toDateTime('${start} 00:00:00', 'UTC') and timestamp < toDateTime('${addDays(end, 1)} 00:00:00', 'UTC')`;
+const team = TEAM_EMAIL_DOMAINS.map((d) => `not endsWith(lower(ifNull(toString(person.properties.email), '')), ${lit('@' + d.trim().toLowerCase())})`).join(' and ') || '1';
+// Every metric is classified the same way: by the person's FIRST page view in the week they are counted in (its utm
+// source, medium, referrer, click id, landing path and campaign). A person with no page view that week has no known
+// source. One rule for visitors and signups keeps the visitor to signup comparison by slice like for like.
+const ev = (name: string) => `ifNull(toString(properties[${lit(name)}]), '')`;
 const EV_DIMS = [ev('utm_source'), ev('utm_medium'), ev('$referring_domain'), `if(${CLICK_IDS.map((k) => `${ev(k)} != ''`).join(' or ')}, 1, 0)`, ev('$pathname'), ev('utm_campaign')];
+const D_COLS = EV_DIMS.map((_, i) => `d${i}`).join(', ');
+const V_COLS = EV_DIMS.map((_, i) => (i === 3 ? `ifNull(v.c${i}, 0) d${i}` : `ifNull(v.c${i}, '') d${i}`)).join(', ');
+/** Per person and week: their first VISITOR_EVENT of that week. */
+function touchSql(start: string, end: string) {
+  return `select person_id, ${weekOf('timestamp')} w, ${EV_DIMS.map((c, i) => `argMin(${c}, timestamp) c${i}`).join(', ')}
+  from events where event = ${lit(VISITOR_EVENT)} and ${team} and ${timeRange(addDays(start, -1), end)} and ${inWindow('timestamp', start, end)}
+  group by person_id, w`;
+}
+/** Rows [week, ...dims, people, revenue] from a subquery of (person_id, w, r) rows, one per person and week. */
+const classify = (people: string, start: string, end: string) => `select p.w wk, ${V_COLS}, count() n, sum(p.r) rev
+from (${people}) as p left join (${touchSql(start, end)}) as v on p.person_id = v.person_id and p.w = v.w
+group by wk, ${D_COLS} limit ${MAX_ROWS}`;
 
-/** Rows [week, src, med, ref, clk, path, campaign, n, 0] for people whose FIRST time doing all `events` (within
- *  NEW_WITHIN_DAYS) falls in [start, end). */
-function firstsSql(events: string[], start: string, end: string) {
-  const ev = events.map(safe);
-  const at = ev.length === 1 ? `min(timestamp)` : `greatest(${ev.map((e) => `minIf(timestamp, event = '${e}')`).join(', ')})`;
-  return `select ${weekOf('at')} w, ${DIM_COLS}, count() n, 0 from (
-  select person_id, ${at} at, ${DIMS.map((c, i) => `argMin(${c}, timestamp) c${i}`).join(', ')}
-  from events where event in (${ev.map((e) => `'${e}'`).join(', ')}) and ${team}
-    and timestamp >= toDateTime('${addDays(start, -NEW_WITHIN_DAYS)} 00:00:00', 'UTC') and timestamp < toDateTime('${addDays(end, 1)} 00:00:00', 'UTC')
-  group by person_id having ${ev.map((e) => `countIf(event = '${e}') > 0`).join(' and ')}
-) as f where ${inWindow('at', start, end)}
-group by w, ${DIM_COLS} limit ${MAX_ROWS}`;
-}
-/** Rows [week, ...dims, people, 0]: people with at least one VISITOR_EVENT in the week, by their first one that week. */
+/** Rows [week, ...dims, people, 0]: people with at least one VISITOR_EVENT in the week. */
 function visitorsSql(start: string, end: string) {
-  return `select w, ${DIM_COLS}, count() n, 0 from (
-  select person_id, ${weekOf('timestamp')} w, ${EV_DIMS.map((c, i) => `argMin(${c}, timestamp) c${i}`).join(', ')}
-  from events where event = '${safe(VISITOR_EVENT)}' and ${team}
-    and timestamp >= toDateTime('${addDays(start, -1)} 00:00:00', 'UTC') and timestamp < toDateTime('${addDays(end, 1)} 00:00:00', 'UTC')
-    and ${inWindow('timestamp', start, end)}
-  group by person_id, w
-) as v group by w, ${DIM_COLS} limit ${MAX_ROWS}`;
+  return `select v.w wk, ${V_COLS}, count() n, 0 rev from (${touchSql(start, end)}) as v group by wk, ${D_COLS} limit ${MAX_ROWS}`;
 }
-/** Rows [week, ...dims, people, revenue] for every `event` in [start, end). */
+/** Rows [week, ...dims, people, 0] for people whose FIRST time doing all `events` (within NEW_WITHIN_DAYS) falls in
+ *  [start, end). */
+function firstsSql(events: string[], start: string, end: string) {
+  const at = events.length === 1 ? `min(timestamp)` : `greatest(${events.map((e) => `minIf(timestamp, event = ${lit(e)})`).join(', ')})`;
+  return classify(`select person_id, ${weekOf('at')} w, 0 r from (
+    select person_id, ${at} at from events where event in (${events.map(lit).join(', ')}) and ${team} and ${timeRange(addDays(start, -NEW_WITHIN_DAYS), end)}
+    group by person_id having ${events.map((e) => `countIf(event = ${lit(e)}) > 0`).join(' and ')}
+  ) as f where ${inWindow('at', start, end)}`, start, end);
+}
+/** Rows [week, ...dims, people, revenue] for every `event` in [start, end): one row per person and week before counting,
+ *  so a person counts once, in one channel. */
 function eventsSql(event: string, start: string, end: string, revenueProp = '') {
-  const rev = revenueProp ? `sum(ifNull(toFloat(properties.${safe(revenueProp)}), 0))` : '0';
-  return `select ${weekOf('timestamp')} w, ${DIMS.map((c, i) => `${c} c${i}`).join(', ')}, uniq(person_id) n, ${rev}
-from events where event = '${safe(event)}' and ${team}
-  and timestamp >= toDateTime('${addDays(start, -1)} 00:00:00', 'UTC') and timestamp < toDateTime('${addDays(end, 1)} 00:00:00', 'UTC')
-  and ${inWindow('timestamp', start, end)}
-group by w, ${DIM_COLS} limit ${MAX_ROWS}`;
+  const rev = revenueProp ? `sum(ifNull(toFloat(properties[${lit(revenueProp)}]), 0))` : '0';
+  return classify(`select person_id, ${weekOf('timestamp')} w, ${rev} r from events
+    where event = ${lit(event)} and ${team} and ${timeRange(addDays(start, -1), end)} and ${inWindow('timestamp', start, end)}
+    group by person_id, w`, start, end);
+}
+/** Configured events with no rows at all in the NEW_WITHIN_DAYS days up to `end`: shown as "no data", never as 0. A
+ *  failed check is logged and skipped (the metric queries still run). */
+async function eventsWithoutData(events: string[], end: string): Promise<Set<string>> {
+  const list = [...new Set(events.filter(Boolean))];
+  try {
+    const { rows } = await hogql(`select event, count() from events where event in (${list.map(lit).join(', ')}) and ${timeRange(addDays(end, -NEW_WITHIN_DAYS), end)} group by event`);
+    const found = new Set(rows.filter((r) => (num(r[1]) ?? 0) > 0).map((r) => String(r[0])));
+    return new Set(list.filter((e) => !found.has(e)));
+  } catch (e) { console.error('event check skipped:', short((e as any)?.message ?? e, 120)); return new Set(); }
 }
 
 // ---------- channels, pages, campaigns ----------
 const hostOf = (v: string) => {
   if (!v || v === '$direct') return '';
-  try { return new URL(/^[a-z]+:\/\//i.test(v) ? v : 'https://' + v).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; }
+  try { return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : 'https://' + v).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; }
 };
-const OURS = new Set(OUR_HOSTS.map((h) => h.replace(/^www\./, '').toLowerCase()));
+const OURS = OUR_HOSTS.map((h) => h.trim().replace(/^www\./, '').toLowerCase()).filter(Boolean);
+const isOurs = (h: string) => OURS.some((o) => h === o || h.endsWith('.' + o)); // subdomains are yours too
 /** Channel plus, for Direct, why the source is unknown. */
 function channelOf(src: string, med: string, ref: string, clk: number): { ch: (typeof CHANNELS)[number]; untracked: string } {
   const s = src.trim().toLowerCase(), m = med.trim().toLowerCase(), h = hostOf(ref);
@@ -253,24 +271,33 @@ function channelOf(src: string, med: string, ref: string, clk: number): { ch: (t
     if (/referral|affiliate|partner/.test(m)) return { ch: 'Referral', untracked: '' };
     return { ch: 'Other', untracked: '' }; // email, newsletters, creators and other tagged links
   }
-  if (!ref.trim()) return { ch: 'Direct', untracked: 'no web visit recorded' };
+  if (!ref.trim()) return { ch: 'Direct', untracked: 'no page view that week' };
   if (!h) return { ch: 'Direct', untracked: 'no referrer' };
-  if (OURS.has(h) || AUTH_HOSTS.test(h)) return { ch: 'Direct', untracked: 'source lost on your own site or a sign-in page' };
+  if (isOurs(h) || AUTH_HOSTS.test(h)) return { ch: 'Direct', untracked: 'source lost on your own site or a sign-in page' };
+  if (MAIL_HOSTS.test(h)) return { ch: 'Other', untracked: '' };
   if (SEARCH_HOSTS.test(h)) return { ch: 'Organic search', untracked: '' };
   if (SOCIAL_HOSTS.test(h)) return { ch: 'Social', untracked: '' };
   return { ch: 'Referral', untracked: '' };
 }
-/** Landing path with ids, email-like and long numeric segments masked, so it can be posted. */
+// Landing paths and campaigns come from links anyone can craft, and they are posted. Both keep only a safe set of
+// characters and are shown in backticks, so they never form a link, a mention or formatting.
+const PATH_EXT = /\.(?:html?|php|aspx?|xml|txt|pdf)$/i; // a dot survives only before one of these, in the last segment
+/** Landing path, safe to post: ids, email-like and long numeric segments masked; only a-z, 0-9, /, _, - and : kept (plus
+ *  a known file ending), so no domain such as /www.evil.example can survive. */
 const normPath = (p: string) => {
   if (!p.trim()) return '';
-  const out = ('/' + p.split(/[?#]/)[0].replace(/^\/+/, '')).split('/').map((seg) => {
+  const segs = ('/' + p.split(/[?#]/)[0].replace(/^\/+/, '')).split('/').map((seg) => {
     let d = seg; try { d = decodeURIComponent(seg); } catch { /* keep as is */ }
-    return d.includes('@') || /\d{5,}/.test(d) || seg.length >= 24 || (/\d/.test(seg) && seg.length >= 8) ? ':id' : seg;
-  }).join('/');
-  return short(out.replace(/(.)\/$/, '$1').replace(/[^\w\-/.:]/g, '').toLowerCase(), 60);
+    return d.includes('@') || /\d{5,}/.test(d) || seg.length >= 24 || (/\d/.test(seg) && seg.length >= 8) ? ':id' : d.toLowerCase();
+  });
+  const out = segs.map((seg, i) => {
+    const ext = i === segs.length - 1 ? seg.match(PATH_EXT)?.[0] ?? '' : '';
+    return (ext ? seg.slice(0, -ext.length) : seg).replace(/[^a-z0-9_\-:]/g, '') + ext;
+  }).join('/').replace(/\/{2,}/g, '/');
+  return short(out.replace(/(.)\/$/, '$1'), 60);
 };
-// Campaign names come from links anyone can craft and are posted as is: letters, digits, space, _ and - only.
-const normCampaign = (c: string) => (c.includes('@') ? '' : short(c.trim().toLowerCase().replace(/[^\w\- ]/g, ''), 50));
+/** Campaign name, safe to post: letters, digits, space, _ and - only (no dots, so no domain), nothing with an @. */
+const normCampaign = (c: string) => (c.includes('@') ? '' : short(c.trim().toLowerCase().replace(/[^a-z0-9_\- ]/g, '').replace(/\s+/g, ' ').trim(), 50));
 
 // ---------- tallies ----------
 // counts.get(metric) maps `${week}|${dim}` to a number; dims are 'all', 'ch:<channel>', 'lp:<path>', 'cp:<campaign>', 'un:<reason>'.
@@ -293,16 +320,30 @@ const r1 = (x: number) => Math.round(x * 10) / 10;
 type Cmp = { last: number; before: number; avg4: number };
 const fmt = (x: number, money = false) => (money ? `${CURRENCY ? CURRENCY + ' ' : ''}${Math.round(x).toLocaleString('en-US')}` : r1(x).toLocaleString('en-US'));
 const pctVs = (a: number, b: number) => (b ? `${a >= b ? '+' : ''}${Math.round(((a - b) / b) * 100)}%` : a ? 'new' : '=');
-const dimName = (d: string) => d === 'all' ? 'in total' : d.startsWith('ch:') ? `from ${d.slice(3)}` : d.startsWith('lp:') ? `landing on ${d.slice(3)}` : `from campaign "${d.slice(3)}"`;
+const pctAbs = (a: number, b: number) => `${Math.round(Math.abs((a - b) / b) * 100)}%`; // only called with b != 0
+const dimName = (d: string) => d === 'all' ? 'in total' : d.startsWith('ch:') ? `from ${d.slice(3)}` : d.startsWith('lp:') ? `landing on ${tick(d.slice(3))}` : `from campaign ${tick(d.slice(3))}`;
 
-/** Only sentences whose every number appears in the facts survive: the model may not invent numbers. */
-function keepGrounded(text: string, facts: unknown): string {
-  const allowed = new Set<string>(['1', '2', '3', '4', '7']);
-  for (const t of JSON.stringify(facts).match(/\d+(?:\.\d+)?/g) ?? []) { allowed.add(t); allowed.add(String(Math.round(Number(t)))); }
-  return text.split(/(?<=[.!?])\s+/).filter((sentence) => /[.!?]$/.test(sentence) && // a cut-off last sentence is dropped
-    (sentence.replace(/,(?=\d{3})/g, '').match(/\d+(?:\.\d+)?/g) ?? []).every((n) => allowed.has(n) || allowed.has(String(Number(n))))).join(' ');
+// ---------- fact slots ----------
+// Number words the model may not write: every number in its text comes from a slot.
+const NUMBER_WORDS = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|dozens?|twice|thrice|double[sd]?|doubling|triple[sd]?|tripling|quadruple[sd]?|half|halves|halved|halving|quarters?|thirds?|\w*fold|percent(?:age)?s?|pct)\b/i;
+const SLOT = /\{([A-Za-z0-9_.]+)\}/g;
+/** The model never writes a number. It gets named facts (`slots`, each a value code computed and formatted) and writes
+ *  sentences with slot tokens such as {signups.last}; code fills them in. A sentence is dropped when it has a digit, a %
+ *  sign or a number word ("twice", "double", "half", "three times") outside its slots, names a slot that does not exist,
+ *  or has no closing punctuation (cut off). The rest goes through cleanModelText before the slots are filled. */
+function fillSlots(text: unknown, slots: Record<string, string>): string {
+  const has = (n: string) => Object.prototype.hasOwnProperty.call(slots, n);
+  const kept = (typeof text === 'string' ? text : '').split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => {
+    if (!/[.!?]$/.test(x) || [...x.matchAll(SLOT)].some((m) => !has(m[1]))) return false;
+    const rest = x.replace(SLOT, ' ');
+    return !/[\p{N}%{}]/u.test(rest) && !NUMBER_WORDS.test(rest);
+  }).join(' ');
+  const vals: string[] = [];
+  const marked = kept.replace(SLOT, (_m, n: string) => `\uE000${String.fromCharCode(0xE100 + vals.push(slots[n]) - 1)}\uE001`);
+  return cleanModelText(marked).replace(/\uE000([\s\S])\uE001/g, (_m, c: string) => vals[c.charCodeAt(0) - 0xE100] ?? '');
 }
-const prose = (x: unknown, facts: unknown) => keepGrounded(cleanModelText(typeof x === 'string' ? x : ''), facts);
+const SLOT_RULES = 'Write every number only as a slot token copied exactly from "slots", for example {signups.last}; code replaces each token with its value. Never write a digit, a % sign or a number word yourself (one, two, twice, double, half, three times, percent and so on): a sentence that does is deleted. Use the value shown for a slot to choose your words (rose, fell), and only use a slot for what its name says. Refer to a mover by its {mN.what} slot.';
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z]+/g, '_').replace(/^_|_$/g, '');
 
 // ---------- run ----------
 async function main() {
@@ -313,24 +354,30 @@ async function main() {
   const prev = await lastState();
   if (prev?.lastWeek === W[4]) { console.log(`week of ${W[4]} already reported`); return; }
 
-  type M = { key: string; label: string; money: boolean; sql: string };
+  type M = { key: string; label: string; money: boolean; events: string[]; sql: string };
   const metrics: M[] = [
-    { key: 'visitors', label: 'Visitors', money: false, sql: visitorsSql(start, end) },
-    { key: 'signups', label: 'Signups', money: false, sql: firstsSql([SIGNUP_EVENT], start, end) },
-    ...(ACTIVATION_EVENTS.length ? [{ key: 'activated', label: 'Activated', money: false, sql: firstsSql(ACTIVATION_EVENTS, start, end) }] : []),
-    ...(CONVERSION_EVENT ? [{ key: 'paid', label: 'Paid', money: false, sql: eventsSql(CONVERSION_EVENT, start, end) }] : []),
-    ...(REVENUE_EVENT && REVENUE_PROPERTY ? [{ key: 'revenue', label: 'Revenue', money: true, sql: eventsSql(REVENUE_EVENT, start, end, REVENUE_PROPERTY) }] : []),
+    { key: 'visitors', label: 'Visitors', money: false, events: [VISITOR_EVENT], sql: visitorsSql(start, end) },
+    { key: 'signups', label: 'Signups', money: false, events: [SIGNUP_EVENT], sql: firstsSql([SIGNUP_EVENT], start, end) },
+    ...(ACTIVATION_EVENTS.length ? [{ key: 'activated', label: 'Activated', money: false, events: ACTIVATION_EVENTS, sql: firstsSql(ACTIVATION_EVENTS, start, end) }] : []),
+    ...(CONVERSION_EVENT ? [{ key: 'paid', label: 'Paid', money: false, events: [CONVERSION_EVENT], sql: eventsSql(CONVERSION_EVENT, start, end) }] : []),
+    ...(REVENUE_EVENT && REVENUE_PROPERTY ? [{ key: 'revenue', label: 'Revenue', money: true, events: [REVENUE_EVENT], sql: eventsSql(REVENUE_EVENT, start, end, REVENUE_PROPERTY) }] : []),
   ];
   const failed: string[] = [];
+  const noData = new Map<string, string>(); // metric key -> "no data for event ..."
+  const empty = await eventsWithoutData(metrics.flatMap((m) => m.events), end);
+  for (const m of metrics) {
+    const gone = m.events.filter((e) => empty.has(e));
+    if (gone.length) noData.set(m.key, `no data for event ${gone.map(tick).join(', ')} in the last ${NEW_WITHIN_DAYS} days (check the event name)`);
+  }
   const T = new Map<string, Tally>();
-  await pool(metrics, 2, async (m) => {
+  await pool(metrics.filter((m) => !noData.has(m.key)), 2, async (m) => {
     try {
       const { rows, truncated } = await hogql(m.sql);
       if (truncated) failed.push(`${m.label}: more than ${MAX_ROWS} rows, numbers are a floor`);
       T.set(m.key, tally(rows, m.money));
     } catch (e) { failed.push(`${m.label}: ${short((e as any)?.message ?? e, 120)}`); }
   });
-  console.log(`week ${W[4]} (${TIME_ZONE}): read ${T.size} of ${metrics.length} metrics, failed ${failed.length}`);
+  console.log(`week ${W[4]} (${TIME_ZONE}): read ${T.size} of ${metrics.length} metrics, no data ${noData.size}, failed ${failed.length}`);
   const cmp = (key: string, dim: string): Cmp => {
     const t = T.get(key); const g = (w: string) => t?.get(`${w}|${dim}`) ?? 0;
     return { last: r1(g(W[4])), before: r1(g(W[3])), avg4: r1((g(W[0]) + g(W[1]) + g(W[2]) + g(W[3])) / 4) };
@@ -340,18 +387,34 @@ async function main() {
 
   const lines: string[] = [`**Growth weekly brief, ${pretty(W[4])} to ${pretty(addDays(monday, -1))}, ${monday.slice(0, 4)}** (${TIME_ZONE})`];
   const SUMMARY_AT = lines.length; // the model's summary goes here
-  const facts: any = { week: `${W[4]} to ${addDays(monday, -1)}`, funnel: [] as any[], channels: [] as any[], movers: [] as any[], unknown: [] as string[] };
+  // What the model may say: named values (slots) and plain context without numbers.
+  const slots: Record<string, string> = { avg_name: '4-week average' };
+  const context: any = { week: 'last week', funnel: [] as any[], channels: [] as any[], movers: [] as any[], unknown: [] as string[] };
+  const dirOf = (a: number, b: number) => (a > b ? 'up' : a < b ? 'down' : 'flat');
+  const addCmp = (prefix: string, c: Cmp, money = false) => {
+    slots[`${prefix}.last`] = fmt(c.last, money); slots[`${prefix}.before`] = fmt(c.before, money); slots[`${prefix}.avg4`] = fmt(c.avg4, money);
+    slots[`${prefix}.change`] = fmt(Math.abs(c.last - c.avg4), money);
+    if (c.avg4) slots[`${prefix}.pct_vs_avg4`] = pctAbs(c.last, c.avg4);
+    if (c.before) slots[`${prefix}.pct_vs_before`] = pctAbs(c.last, c.before);
+  };
+  const funnel: any[] = [];
 
   lines.push('', '**Funnel** (last week; week before / 4-week avg)');
   for (const m of metrics) {
-    if (!has(m.key)) { lines.push(`- ${m.label}: could not be read.`); continue; }
+    if (!has(m.key)) { lines.push(`- ${m.label}: ${noData.get(m.key) ?? 'could not be read'}.`); continue; }
     const c = cmp(m.key, 'all');
     lines.push(`- ${m.label}: **${fmt(c.last, m.money)}** (${fmt(c.before, m.money)} ${pctVs(c.last, c.before)} / ${fmt(c.avg4, m.money)} ${pctVs(c.last, c.avg4)})`);
-    facts.funnel.push({ metric: m.label, ...c });
+    funnel.push({ metric: m.label, ...c });
+    addCmp(m.key, c, m.money);
+    context.funnel.push({ metric: m.label, slots: m.key, vs_avg4: dirOf(c.last, c.avg4), vs_week_before: dirOf(c.last, c.before) });
   }
   if (has('signups') && has('visitors')) {
     const v = cmp('visitors', 'all'), s = cmp('signups', 'all');
-    if (v.last && v.avg4) lines.push(`- Visitor to signup: ${r1((100 * s.last) / v.last)}% (4-week avg ${r1((100 * s.avg4) / v.avg4)}%)`);
+    if (v.last && v.avg4) {
+      const rate = r1((100 * s.last) / v.last), rate4 = r1((100 * s.avg4) / v.avg4);
+      lines.push(`- Visitor to signup: ${rate}% (4-week avg ${rate4}%)`);
+      slots['rate.last'] = `${rate}%`; slots['rate.avg4'] = `${rate4}%`;
+    }
   }
 
   if (has(S)) {
@@ -362,7 +425,8 @@ async function main() {
       if (!c.last && !c.before && !c.avg4) continue;
       const rest = others.map((m) => `${fmt(cmp(m.key, `ch:${ch}`).last, m.money)}${m.money ? '' : ' ' + m.label.toLowerCase()}`).join(', ');
       lines.push(`- ${ch}: ${c.last} (${c.before} / ${c.avg4})${rest ? ', ' + rest : ''}`);
-      facts.channels.push({ channel: ch, metric: S, ...c });
+      addCmp(`ch.${slug(ch)}`, c);
+      context.channels.push({ channel: ch, metric: S, slots: `ch.${slug(ch)}`, vs_avg4: dirOf(c.last, c.avg4) });
     }
     // Top landing pages and campaigns by last week's signups (or visitors), with visitors alongside.
     for (const [prefix, title] of [['lp:', 'Top landing pages'], ['cp:', 'Top campaigns']] as const) {
@@ -373,7 +437,7 @@ async function main() {
       for (const [k] of top) {
         const dim = k.slice(W[4].length + 1), c = cmp(S, dim);
         const vis = S !== 'visitors' && has('visitors') ? `, ${fmt(cmp('visitors', dim).last)} visitors` : '';
-        lines.push(`- ${dim.slice(3)}: ${c.last} (${c.avg4}${vis})`);
+        lines.push(`- ${tick(dim.slice(3))}: ${c.last} (${c.avg4}${vis})`);
       }
     }
   }
@@ -390,56 +454,68 @@ async function main() {
       if (dim !== 'all' && Math.abs(d) >= MIN_MOVE * big) cands.push({ metric: m.label, key: m.key, dim, c, score: (d * d) / Math.max(c.avg4, MIN_BASE * big) / big });
     }
   }
-  const movers = cands.sort((a, b) => b.score - a.score).filter((x, i, a) => a.slice(0, i).filter((y) => y.key === x.key).length < 2).slice(0, 3);
-  for (const x of movers) {
-    // Evidence: the neighbouring funnel step in the same slice tells traffic changes from conversion changes.
-    const base = x.key === 'signups' ? 'visitors' : 'signups';
-    const same = has(base) ? { metric: base, ...cmp(base, x.dim) } : null;
-    facts.movers.push({ id: facts.movers.length + 1, what: `${x.metric} ${dimName(x.dim)}`, ...x.c, change: r1(x.c.last - x.c.avg4), sameSlice: same });
-  }
+  const movers = cands.sort((a, b) => b.score - a.score).filter((x, i, a) => a.slice(0, i).filter((y) => y.key === x.key).length < 2).slice(0, 3)
+    .map((x, i) => {
+      // Evidence: the neighbouring funnel step in the same slice tells traffic changes from conversion changes.
+      const base = x.key === 'signups' ? 'visitors' : 'signups';
+      const same = has(base) ? { metric: base, ...cmp(base, x.dim) } : null;
+      const id = `m${i + 1}`;
+      slots[`${id}.what`] = `${x.metric} ${dimName(x.dim)}`;
+      addCmp(id, x.c);
+      if (same) addCmp(`${id}.same`, same);
+      context.movers.push({ id, direction: dirOf(x.c.last, x.c.avg4), ...(same ? { same_slice: { metric: base, slots: `${id}.same`, vs_avg4: dirOf(same.last, same.avg4) } } : {}) });
+      return { ...x, what: `${x.metric} ${dimName(x.dim)}`, change: r1(x.c.last - x.c.avg4), same };
+    });
 
   // What is unknown: failed reads, traffic with no known source, metrics not tracked.
+  const unknown: string[] = [];
   if (has(S)) {
     const tot = cmp(S, 'all').last;
-    const parts = [...T.get(S)!].filter(([k]) => k.startsWith(`${W[4]}|un:`)).map(([k, v]) => `${v} ${k.slice(W[4].length + 4)}`);
-    const n = [...T.get(S)!].filter(([k]) => k.startsWith(`${W[4]}|un:`)).reduce((a, [, v]) => a + v, 0);
-    if (n) facts.unknown.push(`${n} of ${tot} ${S} last week (${Math.round((100 * n) / (tot || 1))}%) have no known source: ${parts.join(', ')}.`);
+    const un = [...T.get(S)!].filter(([k]) => k.startsWith(`${W[4]}|un:`)).map(([k, v]) => [k.slice(W[4].length + 4), v] as const);
+    const n = un.reduce((a, [, v]) => a + v, 0);
+    if (n) {
+      unknown.push(`${n} of ${tot} ${S} last week (${Math.round((100 * n) / (tot || 1))}%) have no known source: ${un.map(([why, v]) => `${v} ${why}`).join(', ')}.`);
+      slots['unknown.count'] = fmt(n); slots['unknown.total'] = fmt(tot); slots['unknown.share'] = `${Math.round((100 * n) / (tot || 1))}%`;
+      for (const [why, v] of un) slots[`unknown.${slug(why)}`] = fmt(v);
+      context.unknown.push(`${S} with no known source last week: see the unknown slots (${un.map(([why]) => `unknown.${slug(why)} is "${why}"`).join('; ')})`);
+    }
   }
-  for (const f of failed) facts.unknown.push(`Could not read ${f}.`);
-  if (!ACTIVATION_EVENTS.length) facts.unknown.push('Activation is not configured.');
-  if (!CONVERSION_EVENT) facts.unknown.push('Paid conversions are not configured.');
+  for (const [k, why] of noData) { unknown.push(`${metrics.find((m) => m.key === k)!.label}: ${why}.`); context.unknown.push(`${k} has no data: the configured event may be misnamed`); }
+  for (const f of failed) { unknown.push(`Could not read ${f}.`); context.unknown.push(`a read failed: ${f.split(':')[0]}`); }
+  if (!ACTIVATION_EVENTS.length) { unknown.push('Activation is not configured.'); context.unknown.push('activation is not configured'); }
+  if (!CONVERSION_EVENT) { unknown.push('Paid conversions are not configured.'); context.unknown.push('paid conversions are not configured'); }
 
   let said: any = null;
-  if (facts.funnel.length) {
+  if (funnel.length) {
     said = await modelJson(
-      'You write the prose of a weekly growth brief for a small team. You get computed numbers only. Return {"summary": two or three sentences on how last week went, "movers": one sentence per mover id (an array in id order) on the most likely reason, using sameSlice (the neighbouring funnel step in the same slice: did traffic move, or the rate) and the other numbers given, or saying the cause is not visible in these numbers, "steps": exactly three concrete next steps a person can decide on this week, each tied to a mover or an unknown, each one sentence starting with a verb such as Check, Fix, Move or Test}. Use only numbers that appear in the input, never compute new ones, round money to whole units, never name campaigns, launches, holidays or competitors that are not in the input. No links, no headings, no dashes between clauses.',
-      facts, 3000);
+      'You write the prose of a weekly growth brief for a small team. Return {"summary": two or three sentences on how last week went, "movers": one sentence per mover id (an array in id order) on the most likely reason, using same_slice (the neighbouring funnel step in the same slice: did traffic move, or the rate) and the other facts given, or saying the cause is not visible in these numbers, "steps": exactly three concrete next steps a person can decide on this week, each tied to a mover or an unknown, each one sentence starting with a verb such as Check, Fix, Move or Test}. Never name campaigns, launches, holidays or competitors that are not in the input. No links, no headings, no dashes between clauses. ' + SLOT_RULES,
+      { slots, context }, 3000);
   }
-  const summary = prose(said?.summary, facts);
+  const summary = fillSlots(said?.summary, slots);
   if (summary) lines.splice(SUMMARY_AT, 0, summary);
 
   if (movers.length) {
     lines.push('', '**Biggest movers** (last week; week before / 4-week avg)');
-    facts.movers.forEach((x: any, i: number) => {
-      const why = prose(Array.isArray(said?.movers) ? said.movers[i] : '', facts);
-      const ev = x.sameSlice ? ` Same slice, ${x.sameSlice.metric}: ${x.sameSlice.last} (${x.sameSlice.before} / ${x.sameSlice.avg4}).` : '';
-      lines.push(`${i + 1}. ${x.what}: ${x.last} (${x.before} / ${x.avg4}, ${pctVs(x.last, x.avg4)}).${ev}${why ? ' ' + why : ''}`);
+    movers.forEach((x, i) => {
+      const why = fillSlots(Array.isArray(said?.movers) ? said.movers[i] : '', slots);
+      const ev = x.same ? ` Same slice, ${x.same.metric}: ${x.same.last} (${x.same.before} / ${x.same.avg4}).` : '';
+      lines.push(`${i + 1}. ${x.what}: ${x.c.last} (${x.c.before} / ${x.c.avg4}, ${pctVs(x.c.last, x.c.avg4)}).${ev}${why ? ' ' + why : ''}`);
     });
   }
-  if (facts.unknown.length) lines.push('', '**Unknown**', ...facts.unknown.map((u: string) => `- ${u}`));
+  if (unknown.length) lines.push('', '**Unknown**', ...unknown.map((u) => `- ${u}`));
 
-  let steps: string[] = (Array.isArray(said?.steps) ? said.steps : []).map((s: unknown) => prose(s, facts)).filter(Boolean).slice(0, 3);
+  let steps: string[] = (Array.isArray(said?.steps) ? said.steps : []).map((s: unknown) => fillSlots(s, slots)).filter(Boolean).slice(0, 3);
   if (steps.length < 3) { // fallback proposals from the computed facts
     const auto = [
-      ...facts.movers.map((x: any) => x.change > 0 ? `Decide whether to put more behind ${x.what.toLowerCase()}, which rose to ${x.last} against a 4-week average of ${x.avg4}.` : `Decide who checks what changed for ${x.what.toLowerCase()}, which fell to ${x.last} against a 4-week average of ${x.avg4}.`),
-      ...(facts.unknown.length ? ['Decide whether to tag more of your own links with UTMs and keep them through sign-in, so fewer signups have no known source.'] : []),
+      ...movers.map((x) => x.change > 0 ? `Decide whether to put more behind ${x.what.toLowerCase()}, which rose to ${x.c.last} against a 4-week average of ${x.c.avg4}.` : `Decide who checks what changed for ${x.what.toLowerCase()}, which fell to ${x.c.last} against a 4-week average of ${x.c.avg4}.`),
+      ...(unknown.length ? ['Decide whether to tag more of your own links with UTMs and keep them through sign-in, so fewer signups have no known source.'] : []),
     ];
     steps = [...steps, ...auto.filter((a) => !steps.includes(a))].slice(0, 3);
   }
   if (steps.length) lines.push('', '**Next steps, for you to decide**', ...steps.map((s, i) => `${i + 1}. ${s}`));
 
   await post(lines.join('\n'));
-  if (!has(S)) return; // nothing usable: no state saved, so a re-run reports this week again
-  await saveState({ lastWeek: W[4], savedAt: NOW.toISOString(), funnel: facts.funnel });
+  if (!has('signups')) return; // signups not read: no state saved, so a re-run reports this week again
+  await saveState({ lastWeek: W[4], savedAt: NOW.toISOString(), funnel });
 }
 await main();

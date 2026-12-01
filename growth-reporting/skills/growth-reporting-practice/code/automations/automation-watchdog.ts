@@ -129,8 +129,8 @@ async function post(text: string) {
 
 // Automation watchdog. Every 30 minutes it reads the Automations in the Rooms listed below through the workspace API
 // (their on/off state, schedule and latest runs) and posts one message when something changed: an Automation newly
-// fails (with its error line and a link to the run), is paused by the platform or deleted, or has not finished
-// successfully within its expected interval. It posts one line when a reported problem clears, and nothing at all when
+// fails (with its error line and a link to the run), is paused by the platform or deleted, or did not start a scheduled
+// run that was due more than GRACE_MINUTES ago. It posts one line when a reported problem clears, and nothing at all when
 // nothing changed. It reads only; its one write is the message in its own Room (plus its own state).
 
 // ---- Configuration ----
@@ -143,13 +143,16 @@ const ROOMS: Record<string, string> = __WATCHED_ROOMS__;
 const RUN_URL_TEMPLATE = '__RUN_URL_TEMPLATE__';
 // Automation ids never reported (a scratch job, this watchdog's own test copy). Example: ['w00000000001']
 const IGNORE: string[] = __IGNORED_AUTOMATION_IDS__;
-// Per Automation expected interval in minutes, overriding the one read from its schedule; 0 = never judge it overdue.
-// Example: { 'w00000000002': 180 } for a job that runs every 15 minutes but often has nothing to do for hours.
+// Per Automation override in minutes: overdue when no run has started for this long (plus GRACE_MINUTES), instead of
+// reading the schedule; 0 = never judge it overdue. Example: { 'w00000000002': 180 } for a job whose platform schedule
+// is not what you want judged.
 const EXPECTED_MINUTES: Record<string, number> = __EXPECTED_MINUTES_OVERRIDES__;
-const GRACE_FACTOR = 1.5; // overdue once the time since the last success exceeds interval x factor + GRACE_MINUTES
-const GRACE_MINUTES = 60; // covers slow runs and this watchdog's own 30 minute rhythm
+const GRACE_MINUTES = 60; // a scheduled start this late, with no run started since, counts as a stopped schedule
 const REPORT_MANUAL_PAUSES = false; // true also reports Automations a person paused (the platform's pauses are always reported)
 const REMIND_EVERY_HOURS = 24; // repeat a still failing or still overdue Automation this often; 0 = only once
+const RECOVER_AFTER = 2; // a failing Automation counts as recovered after this many successful runs in a row
+const COOLDOWN_HOURS = 6; // no new alert for the same Automation and the same error within this many hours of the last one
+const RUN_READ_FAILS = 3; // a run list that cannot be read this many checks in a row gets its own line (once)
 const DISPLAY_TZ = 'UTC'; // IANA time zone for times in messages, for example 'Europe/Berlin'
 const MAX_ROOMS = 25; // Rooms read per run
 const MAX_RUN_READS = 150; // run lists read per run (only Automations that ran since the last check are read)
@@ -163,6 +166,9 @@ const H = 60 * MIN;
 const T_NOW = NOW.getTime();
 const SUCCESS = new Set(['delivered', 'no_action']);
 const FAILED = new Set(['failed', 'error', 'guardrail_stopped']);
+// A run that has not finished yet. The platform stamps lastRunAt when a run starts and again when it ends, so while one
+// of these is listed the stored lastRunAt is not moved on, and the run list is read again on the next check.
+const IN_PROGRESS = /^(|null|undefined|running|queued|pending|started|starting|in_progress|claimed|dispatched)$/i;
 // The platform's own "the Agent did not run" reasons. These group into one line per Agent, so an Agent outage is one
 // line, not twenty. Kept narrow on purpose: an Automation's own "API returned 429" is that Automation's failure.
 const UNREACHABLE = /agent couldn'?t be reached|agent could not be reached|usage_exhausted|weekly limit|agent_unreachable|(computer|agent) (is |was )?(unreachable|offline)|computer could not run the script|platform fallback did not start/i;
@@ -218,48 +224,80 @@ function cronField(spec: string, lo: number, hi: number, names: string[] = [], b
   }
   return out;
 }
-/** The longest normal gap between two runs of a 5 field cron expression, in ms (null when it cannot be read).
- *  Walks 15 days (400 when day of month or month is restricted); the time zone does not change the gaps. */
-function cronGapMs(expr: string): number | null {
+/** Wall clock of instant t in time zone tz, read as if it were UTC, minus t: the zone's offset at t in ms. */
+const zoneFmt: Record<string, Intl.DateTimeFormat> = {};
+function tzOffset(t: number, tz: string): number {
+  const f = (zoneFmt[tz] ??= new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+  const p: Record<string, number> = {};
+  for (const x of f.formatToParts(new Date(t))) if (x.type !== 'literal') p[x.type] = Number(x.value);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) - Math.floor(t / 1000) * 1000;
+}
+/** The latest time at or before `at` that a 5 field cron expression fires in time zone tz (null when it cannot be read or
+ *  does not fire in the 400 days before). Day of month and day of week combine with OR when both are restricted. */
+function lastCronFire(expr: string, tz: string, at: number): number | null {
   const f = String(expr || '').trim().split(/\s+/);
   if (f.length !== 5) return null;
+  try { tzOffset(at, tz); } catch { tz = 'UTC'; }
   const mins = cronField(f[0], 0, 59), hrs = cronField(f[1], 0, 23);
   const dom = cronField(f[2], 1, 31), mon = cronField(f[3], 1, 12, MON_NAMES, 1);
   const dowRaw = cronField(f[4], 0, 7, DOW_NAMES);
   const dow = dowRaw ? new Set([...dowRaw].map((d) => d % 7)) : null;
   const dayMinutes: number[] = [];
-  for (let h = 0; h < 24; h++) if (!hrs || hrs.has(h)) for (let m = 0; m < 60; m++) if (!mins || mins.has(m)) dayMinutes.push(h * 60 + m);
+  for (let h = 23; h >= 0; h--) if (!hrs || hrs.has(h)) for (let m = 59; m >= 0; m--) if (!mins || mins.has(m)) dayMinutes.push(h * 60 + m);
   if (!dayMinutes.length) return null;
-  const days = dom || mon ? 400 : 15;
-  const anchor = Date.UTC(2025, 0, 1);
-  let prev = -1, maxGap = 0, fires = 0;
-  for (let d = 0; d < days; d++) {
-    const date = new Date(anchor + d * 24 * H);
+  const local = new Date(at + tzOffset(at, tz)); // the local calendar day of `at`
+  for (let k = 0; k <= 400; k++) {
+    const date = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - k));
     if (mon && !mon.has(date.getUTCMonth() + 1)) continue;
     const domOk = dom ? dom.has(date.getUTCDate()) : null, dowOk = dow ? dow.has(date.getUTCDay()) : null;
     if (!(domOk === null && dowOk === null ? true : domOk === null ? dowOk : dowOk === null ? domOk : domOk || dowOk)) continue;
-    for (const m of dayMinutes) { const t = d * 1440 + m; if (prev >= 0) maxGap = Math.max(maxGap, t - prev); prev = t; fires++; }
+    for (const m of dayMinutes) {
+      const wall = date.getTime() + m * MIN;
+      const t = wall - tzOffset(wall - tzOffset(wall, tz), tz); // local wall time to an instant
+      if (t <= at) return t;
+    }
   }
-  return fires >= 2 ? maxGap * MIN : null;
-}
-/** Expected interval of an Automation in ms, or null when it is started by events (webhook, record change, by hand). */
-function expectedMs(wf: any): number | null {
-  if (wf.id in EXPECTED_MINUTES) return EXPECTED_MINUTES[wf.id] > 0 ? EXPECTED_MINUTES[wf.id] * MIN : null;
-  const s = wf.schedule;
-  if (s?.kind === 'every') return num(s.everyMs);
-  if (s?.kind === 'cron') return cronGapMs(s.expr);
   return null;
+}
+/** When this Automation's latest scheduled start was due, or null when it is not judged: started by events (webhook,
+ *  record change, by hand), override 0, or no due time can be read. Prefers the platform's own nextRunAt; without it,
+ *  the last fire of the cron expression (in the Automation's time zone) or the last start plus the `every` period. */
+function dueAt(wf: any, enabledSince: number): { at: number; how: string } | null {
+  const since = (...xs: number[]) => Math.max(...xs.filter(Number.isFinite));
+  const lastStart = ms(wf.lastRunAt);
+  if (wf.id in EXPECTED_MINUTES) {
+    const m = EXPECTED_MINUTES[wf.id];
+    const ref = since(lastStart, enabledSince);
+    return m > 0 && Number.isFinite(ref) ? { at: ref + m * MIN, how: `expected to start at least every ${span(m * MIN)}` } : null;
+  }
+  const s = wf.schedule;
+  if (s?.kind !== 'cron' && s?.kind !== 'every') return null;
+  const next = ms(wf.nextRunAt);
+  if (Number.isFinite(next)) return { at: since(next, enabledSince), how: 'its next run time on the platform' };
+  if (s.kind === 'every') {
+    const every = num(s.everyMs), ref = since(lastStart, enabledSince);
+    return every && every > 0 && Number.isFinite(ref) ? { at: ref + every, how: `runs every ${span(every)}` } : null;
+  }
+  const fire = lastCronFire(s.expr, String(s.tz || wf.timezone || 'UTC'), T_NOW - GRACE_MINUTES * MIN);
+  return fire !== null && !(fire < enabledSince) ? { at: fire, how: `schedule \`${short(s.expr, 40).replace(/`/g, '')}\`` } : null;
 }
 
 // ---- State ----
-type Seen = { name: string; room: string; enabled: boolean; lastRunAt: number; lastSuccessAt: number; latest: { id: string; outcome: string; at: number; reason: string } | null; enabledSince: number };
-type Incident = { since: number; alertedAt: number; run?: string };
+type Seen = { name: string; room: string; enabled: boolean; lastRunAt: number; lastSuccessAt: number; okStreak: number; latest: { id: string; outcome: string; at: number; reason: string } | null; enabledSince: number };
+type Incident = { since: number; alertedAt: number; run?: string; reason?: string; silent?: boolean };
 type Kind = 'failing' | 'paused' | 'overdue';
 const prev = await lastState();
 const seen: Record<string, Seen> = prev?.seen ?? {};
 const open: Record<string, Partial<Record<Kind, Incident>>> = prev?.open ?? {};
 const roomsDown: Record<string, Incident> = prev?.roomsDown ?? {};
 const seenFailed = new Set<string>(prev?.seenFailed ?? []);
+const alerted: Record<string, { at: number; reason: string }> = prev?.alerted ?? {}; // last alert per Automation
+const runReadFails: Record<string, number> = prev?.runReadFails ?? {}; // checks in a row its run list failed to read
+
+// Flap damping: a new failing or overdue alert for an Automation is held back (the incident is still tracked, quietly)
+// when the same error was alerted for it within COOLDOWN_HOURS. A different error is always alerted.
+const fresh = (id: string, reason: string) => { const a = alerted[id]; return !a || T_NOW - a.at >= COOLDOWN_HOURS * H || a.reason !== reason; };
+const noteAlert = (id: string, reason: string) => { alerted[id] = { at: T_NOW, reason }; };
 
 // ---- Read the Rooms' Automations ----
 const lines: string[] = [];
@@ -294,13 +332,13 @@ const toRead = Object.values(current)
   .sort((a, b) => ms(b.lastRunAt) - ms(a.lastRunAt));
 const deferred = Math.max(0, toRead.length - MAX_RUN_READS);
 const runsOf: Record<string, any[]> = {};
-const runErrors: string[] = [];
+const runErrors: Record<string, string> = {}; // Automation id -> why its run list could not be read
 await pool(toRead.slice(0, MAX_RUN_READS), 4, async (wf) => {
   try {
     const r = await wsGet(`/rooms/${wf.roomId}/workflows/${wf.id}/runs?limit=${RUNS_PER_READ}`);
     if (r.status === 200 && Array.isArray(r.json?.runs)) runsOf[wf.id] = r.json.runs;
-    else runErrors.push(`${short(wf.name, 40)} (HTTP ${r.status})`);
-  } catch (e) { runErrors.push(`${short(wf.name, 40)} (${short((e as any)?.message ?? e, 60)})`); }
+    else runErrors[wf.id] = `HTTP ${r.status}`;
+  } catch (e) { runErrors[wf.id] = short((e as any)?.message ?? e, 60); }
 });
 
 // Agent display names, read only for Rooms where an Agent could not be reached.
@@ -319,6 +357,7 @@ async function agentName(room: string, id: string): Promise<string> {
 // ---- Judge each Automation ----
 const nextSeen: Record<string, Seen> = {};
 const nextOpen: Record<string, Partial<Record<Kind, Incident>>> = {};
+const nextRunReadFails: Record<string, number> = {};
 const unreachable: Record<string, { room: string; names: string[] }> = {};
 const remind = (inc: Incident) => REMIND_EVERY_HOURS > 0 && T_NOW - inc.alertedAt >= REMIND_EVERY_HOURS * H;
 
@@ -329,27 +368,42 @@ for (const wf of Object.values(current)) {
   const cur: Partial<Record<Kind, Incident>> = {};
   const runs = runsOf[wf.id];
   const runsKnown = !!runs || !toRead.includes(wf);
+
+  // A run list that keeps failing to read: its own line once, at the RUN_READ_FAILS-th check in a row.
+  if (runs && (runReadFails[wf.id] ?? 0) >= RUN_READ_FAILS) recoveries.push(`Recovered: run history of ${label} can be read again.`);
+  else if (wf.id in runErrors) {
+    const n = (runReadFails[wf.id] ?? 0) + 1;
+    nextRunReadFails[wf.id] = n;
+    if (n === RUN_READ_FAILS) { newProblems++; lines.push(`- Run history of ${label} could not be read for ${n} checks in a row (${runErrors[wf.id]}). Its failures are not judged until it can be read.`); }
+  } else if (!runs && runReadFails[wf.id]) nextRunReadFails[wf.id] = runReadFails[wf.id]; // not read this time (cap)
+
+  // While a run is still in progress, lastRunAt is not stored, so the list is read again next check.
+  const inProgress = !!runs && runs.some((r: any) => IN_PROGRESS.test(String(r?.outcome ?? '')));
   const s: Seen = {
     name: wf.name, room: wf.roomId, enabled: wf.enabled !== false,
-    lastRunAt: runsKnown ? ms(wf.lastRunAt) : old?.lastRunAt ?? NaN,
-    lastSuccessAt: old?.lastSuccessAt ?? NaN, latest: old?.latest ?? null,
+    lastRunAt: runsKnown && !inProgress ? ms(wf.lastRunAt) : old?.lastRunAt ?? NaN,
+    lastSuccessAt: old?.lastSuccessAt ?? NaN, okStreak: old?.okStreak ?? 0, latest: old?.latest ?? null,
     enabledSince: wf.enabled === false ? NaN : old && old.enabled ? old.enabledSince : old ? T_NOW : ms(wf.createdAt),
   };
-  let oldestRead = NaN;
   if (runs) {
     const done = runs.map((r: any) => ({ id: String(r.id), outcome: String(r.outcome), at: ms(r.createdAt), reason: String(r.failureReason || r.error || '') }))
       .filter((r) => Number.isFinite(r.at) && (SUCCESS.has(r.outcome) || FAILED.has(r.outcome))).sort((a, b) => b.at - a.at);
     const ok = done.find((r) => SUCCESS.has(r.outcome));
     if (ok && !(ok.at <= s.lastSuccessAt)) s.lastSuccessAt = ok.at;
-    if (done[0]) s.latest = { ...done[0], reason: errorLine(done[0].reason) };
-    if (runs.length >= RUNS_PER_READ) oldestRead = Math.min(...runs.map((r: any) => ms(r.createdAt)).filter(Number.isFinite));
+    if (done[0]) {
+      s.latest = { ...done[0], reason: errorLine(done[0].reason) };
+      const firstFail = done.findIndex((r) => FAILED.has(r.outcome));
+      s.okStreak = firstFail < 0 ? done.length : firstFail; // successes in a row, newest first
+    }
     // A failure that already cleared between two checks: one line, once (not on the first run, which has no baseline).
     const latestOk = !!s.latest && SUCCESS.has(s.latest.outcome);
     for (const r of done) {
       if (!FAILED.has(r.outcome) || seenFailed.has(r.id)) continue;
       seenFailed.add(r.id);
-      if (prev && latestOk && r.at > T_NOW - 2 * H && !was.failing) {
-        lines.push(`- ${label} failed at ${fmt(r.at)}, then succeeded again: \`${errorLine(r.reason) || r.outcome}\` (${runRef(wf.roomId, wf.id, r.id)})`);
+      const why = errorLine(r.reason) || r.outcome;
+      if (prev && latestOk && r.at > T_NOW - 2 * H && !was.failing && fresh(wf.id, why)) {
+        noteAlert(wf.id, why);
+        lines.push(`- ${label} failed at ${fmt(r.at)}, then succeeded again: \`${why}\` (${runRef(wf.roomId, wf.id, r.id)})`);
         newProblems++;
       }
     }
@@ -357,25 +411,37 @@ for (const wf of Object.values(current)) {
   nextSeen[wf.id] = s;
 
   // Failing: the latest finished run failed. Not judged while its newest runs could not be read, and not for an
-  // Automation that was already switched off when first seen (its last failure is old news).
+  // Automation that was already switched off when first seen (its last failure is old news). Recovered only after
+  // RECOVER_AFTER successes in a row, so one lucky run between failures does not close and reopen the incident.
   if (!runsKnown) { if (was.failing) cur.failing = was.failing; }
   else if (s.latest && FAILED.has(s.latest.outcome) && (s.enabled || (!!old && !!runs) || !!was.failing)) {
     const reason = s.latest.reason || s.latest.outcome;
+    const link = runRef(wf.roomId, wf.id, s.latest.id);
     if (!was.failing) {
-      cur.failing = { since: s.latest.at, alertedAt: T_NOW, run: s.latest.id };
-      newProblems++;
-      if (UNREACHABLE.test(reason) && wf.agentDefId) {
-        (unreachable[wf.agentDefId] ??= { room: wf.roomId, names: [] }).names.push(short(wf.name, 50));
-      } else {
-        const streak = num(wf.consecutiveFailures) ?? 0;
-        lines.push(`- ${label} failed at ${fmt(s.latest.at)}${streak > 1 ? ` (${streak} in a row)` : ''}: \`${reason}\` (${runRef(wf.roomId, wf.id, s.latest.id)})`);
-      }
+      const loud = fresh(wf.id, reason);
+      cur.failing = { since: s.latest.at, alertedAt: loud ? T_NOW : alerted[wf.id].at, run: s.latest.id, reason, ...(loud ? {} : { silent: true }) };
+      if (loud) {
+        noteAlert(wf.id, reason);
+        newProblems++;
+        if (UNREACHABLE.test(reason) && wf.agentDefId) {
+          (unreachable[wf.agentDefId] ??= { room: wf.roomId, names: [] }).names.push(short(wf.name, 50));
+        } else {
+          const streak = num(wf.consecutiveFailures) ?? 0;
+          lines.push(`- ${label} failed at ${fmt(s.latest.at)}${streak > 1 ? ` (${streak} in a row)` : ''}: \`${reason}\` (${link})`);
+        }
+      } else console.log(`held back (same error within ${COOLDOWN_HOURS} h): ${wf.name}`);
+    } else if (was.failing.reason !== undefined && reason !== was.failing.reason) {
+      cur.failing = { ...was.failing, alertedAt: T_NOW, reason, silent: false };
+      noteAlert(wf.id, reason);
+      lines.push(`- ${label} is still failing, now with a different error: \`${reason}\` (${link})`);
     } else if (remind(was.failing)) {
-      cur.failing = { ...was.failing, alertedAt: T_NOW };
-      lines.push(`- Still failing: ${label} since ${fmt(was.failing.since)}. Latest: \`${reason}\` (${runRef(wf.roomId, wf.id, s.latest.id)})`);
-    } else cur.failing = was.failing;
+      cur.failing = { ...was.failing, alertedAt: T_NOW, reason, silent: false };
+      noteAlert(wf.id, reason);
+      lines.push(`- Still failing: ${label} since ${fmt(was.failing.since)}. Latest: \`${reason}\` (${link})`);
+    } else cur.failing = { ...was.failing, reason };
   } else if (was.failing && s.latest) {
-    recoveries.push(`Recovered: ${label} finished successfully at ${fmt(s.latest.at)}.`);
+    if (s.okStreak < RECOVER_AFTER) cur.failing = was.failing; // not yet: wait for another success
+    else if (!was.failing.silent) recoveries.push(`Recovered: ${label} succeeded ${s.okStreak} times in a row, latest at ${fmt(s.latest.at)}.`);
   }
 
   // Paused: reported when it changes from on to off (a pause that was already there on the first run is the baseline).
@@ -394,20 +460,21 @@ for (const wf of Object.values(current)) {
     }
   } else if (was.paused) recoveries.push(`Recovered: ${label} is switched on again.`);
 
-  // Overdue: switched on, scheduled, not already reported as failing, and no success for longer than allowed.
-  const gap = expectedMs(wf);
-  if (s.enabled && gap && !cur.failing && runsKnown) {
-    const allowed = gap * GRACE_FACTOR + GRACE_MINUTES * MIN;
-    const ref = Math.max(...[s.lastSuccessAt, s.enabledSince, Number.isFinite(s.lastSuccessAt) ? NaN : oldestRead].filter(Number.isFinite));
-    if (Number.isFinite(ref) && T_NOW - ref > allowed) {
-      const what = Number.isFinite(s.lastSuccessAt) ? `has not finished successfully for ${span(T_NOW - s.lastSuccessAt)}` : `has no successful run since ${fmt(ref)}`;
-      const latest = s.latest && !SUCCESS.has(s.latest.outcome) ? ` Latest run: ${s.latest.outcome} at ${fmt(s.latest.at)}.` : '';
-      const tail = `(expected every ${span(gap)}, flagged after ${span(allowed)}).${latest}`;
-      if (!was.overdue) { cur.overdue = { since: ref, alertedAt: T_NOW }; newProblems++; overdueLines.push(`- ${label} ${what} ${tail}`); }
-      else if (remind(was.overdue)) { cur.overdue = { ...was.overdue, alertedAt: T_NOW }; overdueLines.push(`- Still overdue: ${label} ${what} ${tail}`); }
-      else cur.overdue = was.overdue;
-    } else if (was.overdue) recoveries.push(`Recovered: ${label} finished successfully${Number.isFinite(s.lastSuccessAt) ? ` at ${fmt(s.lastSuccessAt)}` : ''}.`);
-  } else if (was.overdue && !cur.failing && !runsKnown) cur.overdue = was.overdue;
+  // Overdue (a stopped schedule): switched on, scheduled, not already reported as failing, a start was due more than
+  // GRACE_MINUTES ago, and no run has started since. lastRunAt is stamped when a run starts, so any start clears it.
+  const lastStart = ms(wf.lastRunAt);
+  const due = s.enabled && !cur.failing ? dueAt(wf, s.enabledSince) : null;
+  if (due && T_NOW - due.at > GRACE_MINUTES * MIN && !(lastStart >= due.at)) {
+    const what = `${Number.isFinite(lastStart) ? `has not started a run since ${fmt(lastStart)}` : 'has never started a run'}: one was due at ${fmt(due.at)} (${due.how}), ${span(T_NOW - due.at)} ago.`;
+    if (!was.overdue) {
+      const loud = fresh(wf.id, 'overdue');
+      cur.overdue = { since: due.at, alertedAt: loud ? T_NOW : alerted[wf.id].at, ...(loud ? {} : { silent: true }) };
+      if (loud) { noteAlert(wf.id, 'overdue'); newProblems++; overdueLines.push(`- ${label} ${what}`); }
+    } else if (remind(was.overdue)) { cur.overdue = { ...was.overdue, alertedAt: T_NOW, silent: false }; noteAlert(wf.id, 'overdue'); overdueLines.push(`- Still overdue: ${label} ${what}`); }
+    else cur.overdue = was.overdue;
+  } else if (was.overdue && s.enabled && !cur.failing && !was.overdue.silent && Number.isFinite(lastStart) && lastStart >= was.overdue.since) {
+    recoveries.push(`Recovered: ${label} started a run again at ${fmt(lastStart)}.`);
+  }
   if (Object.keys(cur).length) nextOpen[wf.id] = cur;
 }
 
@@ -424,13 +491,19 @@ for (const [id, old] of Object.entries(seen)) {
   lines.push(`- **${short(old.name, 80)}** in #${ROOMS[old.room]} was deleted or archived. If that was on purpose, nothing to do.`);
 }
 // Automations in a Room that could not be read this time keep their last record.
-for (const [id, old] of Object.entries(seen)) if (!current[id] && !readRooms.has(old.room) && old.room in ROOMS) { nextSeen[id] = old; if (open[id]) nextOpen[id] = open[id]; }
+for (const [id, old] of Object.entries(seen)) {
+  if (current[id] || readRooms.has(old.room) || !(old.room in ROOMS)) continue;
+  nextSeen[id] = old;
+  if (open[id]) nextOpen[id] = open[id];
+  if (runReadFails[id]) nextRunReadFails[id] = runReadFails[id];
+}
 
 // ---- Post (only when something changed), then save ----
 const watched = Object.keys(current).length;
-if (runErrors.length) notes.push(`Run history not read for ${runErrors.length} Automation${runErrors.length > 1 ? 's' : ''}: ${runErrors.slice(0, 3).join('; ')}${runErrors.length > 3 ? '; ...' : ''}. Judged next time.`);
+const errs = Object.entries(runErrors).map(([id, why]) => `${short(current[id]?.name, 40)} (${why})`);
+if (errs.length) notes.push(`Run history not read for ${errs.length} Automation${errs.length > 1 ? 's' : ''}: ${errs.slice(0, 3).join('; ')}${errs.length > 3 ? '; ...' : ''}. Judged next time.`);
 if (deferred) notes.push(`${deferred} Automations over the per run read cap are checked next time.`);
-console.log(JSON.stringify({ rooms: roomIds.length, roomsRead: readRooms.size, watched, runReads: Object.keys(runsOf).length, runErrors: runErrors.length, deferred, newProblems, lines: lines.length + overdueLines.length, recoveries: recoveries.length, open: Object.keys(nextOpen).length }));
+console.log(JSON.stringify({ rooms: roomIds.length, roomsRead: readRooms.size, watched, runReads: Object.keys(runsOf).length, runErrors: errs.length, deferred, newProblems, lines: lines.length + overdueLines.length, recoveries: recoveries.length, open: Object.keys(nextOpen).length }));
 
 const body = [...lines, ...overdueLines, ...recoveries.map((r) => '- ' + r)];
 if (body.length) {
@@ -441,7 +514,8 @@ if (body.length) {
   await post([head, '', ...shown, ...(notes.length ? ['', ...notes.map((n) => '_' + n + '_')] : [])].join('\n'));
 } else if (notes.length) console.log(notes.join('\n'));
 
+const keepAlerted = Object.fromEntries(Object.entries(alerted).filter(([id, a]) => (id in nextSeen) && T_NOW - a.at < Math.max(COOLDOWN_HOURS, REMIND_EVERY_HOURS, 1) * H));
 await saveState({
   checkedAt: NOW.toISOString(), seen: nextSeen, open: nextOpen, roomsDown: nextRoomsDown,
-  seenFailed: [...seenFailed].slice(-1500),
+  seenFailed: [...seenFailed].slice(-1500), alerted: keepAlerted, runReadFails: nextRunReadFails,
 });
