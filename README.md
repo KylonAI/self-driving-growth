@@ -12,6 +12,7 @@ Modules arrive one pull request at a time. Each row links to its folder once it 
 
 | Module | What it does | Folder |
 | --- | --- | --- |
+| [Search and AI answers](search-and-ai-answers/) | New, changed and removed pages pushed to IndexNow daily; a morning site check that posts only when key pages, landing pages, redirects, sitemap or tracking break; and a competitor search plan (brand, alternatives, versus, pricing) for approval. | [search-and-ai-answers](search-and-ai-answers/) |
 | [Radars](radars/) | Public-data radars that post only when something is new: a daily competitor digest across LinkedIn, TikTok, YouTube and X, X posts in your category that are starting to spread with ways to respond, and one message per new model release with first-party evidence. Read only on every platform. | [radars](radars/) |
 | [Creators and UGC](creators-and-ugc/) | One deal desk for paid creators: candidates judged on content and audience fit, a free fake-views pre-check, replies from the outreach mailbox logged on the desk and in each creator's thread, counter-offer rounds, and a weekday card of what needs a decision. Every email is a draft a person sends. | [creators-and-ugc](creators-and-ugc/) |
 | [Launch and content](launch-and-content/) | One calendar for every launch: reminders with the copy, assets and link for the next three days, recurring posts kept on the calendar, the X call-to-action reply 3 minutes after a post goes out, and impressions, clicks and signups at 24 hours, 72 hours and 7 days. | [launch-and-content](launch-and-content/) |
