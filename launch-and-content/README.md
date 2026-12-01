@@ -30,7 +30,7 @@ Prompts: a weekly changelog entry from releases, and a pricing article drafted f
 
 1. Create a custom App from `skills/launch-calendar-template-source` in the Room where launches are planned. Its database starts empty.
 2. Add `skills/launch-and-content-practice` as a skill and ask the agent to set it up. It asks for the time zone, the posting accounts and their X API keys, the team's domains, the analytics project and events, and any weekly series, one at a time.
-3. Each Automation is saved with `DRY_RUN = true` first. Run it once, read the log, then switch it off and schedule it.
+3. The templates ship with `DRY_RUN = true`. Run it once, read the log, then switch it off and schedule it.
 4. Attach X API keys and the analytics key through Connections. Keys never go into the code.
 
 ## What has been tested

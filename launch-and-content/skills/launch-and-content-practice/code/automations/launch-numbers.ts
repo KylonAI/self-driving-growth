@@ -9,7 +9,7 @@ const ROOM = '__LAUNCH_ROOM_ID__'; // the Room the Launch Calendar lives in; rec
 const RUNTIME_CREDENTIAL_ENV = '__RUNTIME_CREDENTIAL_ENV__'; // variable name from `workflow help` (Data APIs)
 // Rehearsal switch: true reads everything (the calendar, X, analytics, last run's state) and writes nothing: no
 // calendar writes, no X posts, no messages or cards, no saved state. Each skipped write is logged instead.
-const DRY_RUN = false;
+const DRY_RUN = true; // ships on: switch to false after the first reviewed run
 
 const P2 = (process.env.P2_API_BASE || '').replace(/\/$/, '');
 const runtimeIdentity = (): string => process.env[RUNTIME_CREDENTIAL_ENV] || '';

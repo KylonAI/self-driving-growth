@@ -30,7 +30,7 @@ Prompts: daily discovery, first email, second email and last nudge, counter-offe
 1. Create a custom App from `skills/deal-desk-template-source` in the Room where the program runs. Its database starts empty.
 2. Add `skills/creators-and-ugc-practice` as a skill and ask the agent to set it up. It asks for the owner and approver, who the creators are for, the outreach mailbox and the target price, one at a time.
 3. Set `DESK_TIMEZONE` on the App to the team's time zone (for example America/New_York); it decides what "today" means on the desk.
-4. Each Automation is saved with `DRY_RUN = true` first. Run it once, read the log, then switch it off and schedule it.
+4. The templates ship with `DRY_RUN = true`. Run it once, read the log, then switch it off and schedule it.
 
 ## What has been tested
 

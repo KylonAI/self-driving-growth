@@ -10,7 +10,7 @@ const MODEL = '__MODEL__'; // a fast Claude model for short reading tasks
 const RUNTIME_CREDENTIAL_ENV = '__RUNTIME_CREDENTIAL_ENV__'; // variable name from `workflow help` (Data APIs)
 // Rehearsal switch: true reads everything (the desk, the mailbox, public data, the model) and writes nothing: no desk
 // writes, no messages or cards, no Connection tool that changes anything, no saved state. Each skipped write is logged.
-const DRY_RUN = false;
+const DRY_RUN = true; // ships on: switch to false after the first reviewed run
 
 const PX = (process.env.PROXY_API_BASE || '').replace(/\/$/, '');
 const P2 = (process.env.P2_API_BASE || '').replace(/\/$/, '');
