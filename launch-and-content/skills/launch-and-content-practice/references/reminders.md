@@ -16,6 +16,6 @@ Empty fields say "still empty", so a gap is visible three days ahead instead of 
 
 For posts that go out every week, such as a feature post and an integration post. Each series in `SERIES` names its owner, type, posting account and a phrase that identifies it in titles.
 
-Every Monday, for each series it looks for this week's record in this order: the record it created for this week before (kept in state), a record whose title carries "week of <Monday>", a record of the series dated this week, then a launch of the same type owned by the series owner and dated this week. When none exists it creates one with status idea and no date, titled "<Series> · week of <Monday> (topic open)", numbered when the series is numbered. It never edits or deletes a record.
+Every Monday in the team's time zone, for each series it looks for this week's record in this order: the record it created for this week before (kept in state), a record whose title carries "week of <Monday as YYYY-MM-DD>", a record of the series dated this week, then a launch of the same type owned by the series owner and dated this week. When none exists it creates one with status idea and no date, titled "<Series> · week of <YYYY-MM-DD> (topic open)", numbered when the series is numbered. It never edits or deletes a record.
 
 Each owner gets one message: this week's record and what is still open (topic, day, hook), and how last week's went (posted or not, post link, views, signups). The message is posted before state is saved, so a failed post does not lose the week.

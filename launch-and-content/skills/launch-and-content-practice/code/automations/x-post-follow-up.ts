@@ -163,7 +163,7 @@ async function keyIsAccount(a: XAccount) {
   return checked.get(a.handle)!;
 }
 const timeline = async (a: XAccount, extra: Record<string, string>) =>
-  ((await x(a, 'GET', `https://api.x.com/2/users/${a.userId}/tweets`, { max_results: '20', 'tweet.fields': 'created_at,conversation_id,referenced_tweets,entities', ...extra })).data ?? []) as any[];
+  ((await x(a, 'GET', `https://api.x.com/2/users/${a.userId}/tweets`, { max_results: '20', 'tweet.fields': 'created_at,conversation_id,referenced_tweets,entities,text', ...extra })).data ?? []) as any[];
 
 // ---------- CTA reply text ----------
 const slugify = (s: string) => (s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
@@ -211,8 +211,11 @@ const now0 = clock();
 const due = records.filter((r) => {
   const d = r.data;
   if (d.platform !== 'x' || !d.post_time || !POSTERS[d.account]) return false;
-  if (!['ready', 'posted'].includes(d.status)) return false;
   const it = S.items[r.id];
+  // New work starts only from Ready to post (a person's approval); a launch already in progress may have been set to
+  // Posted by a person in the meantime and is finished.
+  if (!it && d.status !== 'ready') return false;
+  if (it && !['ready', 'posted'].includes(d.status)) return false;
   if (it) {
     // Gave up on finding the post, then someone added the post link: start over with that link.
     if (it.gave_up && !it.tweet_id && /status\/\d+/.test(String(d.post_url ?? ''))) { it.gave_up = false; it.card = false; }
@@ -228,16 +231,36 @@ for (const r of due) {
 console.log(`due ${due.length}: ${due.map((r) => `${r.data.title} ${r.data.post_time}`).join(' | ') || '-'}`);
 const taken = () => new Set(Object.values(S.items).map((i) => i.tweet_id).filter(Boolean) as string[]);
 
-/** Find the post: from the record's post link, else the posting account's own post closest to Post time. */
+const norm = (t: string) => t.toLowerCase().normalize('NFKC').replace(/https?:\/\/\S+/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+/** What identifies this launch's post: the paths of its links, and the opening words of its hook. */
+function fingerprints(d: any): { paths: string[]; hook: string | null } {
+  const paths: string[] = [];
+  for (const raw of [...(String(d.cta ?? '').match(URL_RE) ?? []), String(d.lp_url ?? '')]) {
+    try { const u = new URL(raw); if (u.pathname.length > 1) paths.push(u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '')); } catch { /* not a link */ }
+  }
+  const hook = norm(String(d.hook ?? '')).split(' ').slice(0, 6).join(' ');
+  return { paths, hook: hook.length >= 12 ? hook : null };
+}
+/** A post on the timeline is this launch's post only if it carries one of its link paths or starts with its hook. */
+function matchesLaunch(p: any, f: { paths: string[]; hook: string | null }): boolean {
+  const urls = (p.entities?.urls ?? []).map((u: any) => { try { const x = new URL(u.unwound_url || u.expanded_url); return x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, ''); } catch { return ''; } });
+  if (f.paths.some((path) => urls.some((u: string) => u === path || u.startsWith(path + '/')))) return true;
+  return !!f.hook && norm(String(p.text ?? '')).startsWith(f.hook);
+}
+
+/** Find the post: from the record's post link, else the posting account's own post made around Post time that
+ *  carries the launch's link or starts with its hook. A launch with neither waits for a person to add the link. */
 async function detect(rec: { data: any }, it: Item, a: XAccount) {
   const fromUrl = String(rec.data.post_url ?? '').match(/status\/(\d+)/)?.[1];
   const t = Date.parse(it.post_time!);
   if (fromUrl) it.tweet_id = fromUrl;
   else {
+    const f = fingerprints(rec.data);
+    if (!f.paths.length && !f.hook) return false; // nothing to recognise it by: needs the post link
     if (!(await keyIsAccount(a))) throw new Error(`X_AUTH @${a.handle}: no usable key to read its timeline`);
     const used = taken();
     const list = (await timeline(a, { exclude: 'replies,retweets', start_time: new Date(t - EARLY_MS).toISOString() }))
-      .filter((p) => !used.has(p.id))
+      .filter((p) => !used.has(p.id) && !(p.referenced_tweets ?? []).some((r: any) => r.type === 'replied_to') && matchesLaunch(p, f))
       .sort((p, q) => Math.abs(Date.parse(p.created_at) - t) - Math.abs(Date.parse(q.created_at) - t));
     if (!list.length) return false;
     it.tweet_id = list[0].id; it.created_at = list[0].created_at;
@@ -250,23 +273,32 @@ async function detect(rec: { data: any }, it: Item, a: XAccount) {
   return true;
 }
 
-async function reply(rec: { data: any }, it: Item, a: XAccount) {
-  const { text, reason } = buildReply(rec.data, a.handle);
+async function reply(rec: { id: string; data: any }, it: Item, a: XAccount) {
+  // Read the record again right before replying: a person may have pulled the launch back since the run started.
+  const fresh = await cal('GET', `/api/launches/${rec.id}`);
+  const d = fresh?.data ?? fresh;
+  if (!d || !['ready', 'posted'].includes(d.status)) { it.reply_skip = 'the launch is no longer Ready to post'; return; }
+  const { text, reason } = buildReply(d, a.handle);
   if (!text) { it.reply_skip = reason; return; }
+  if (!(await keyIsAccount(a))) { it.reply_tries = (it.reply_tries ?? 0) + 1; if (it.reply_tries >= MAX_TRIES) it.reply_skip = 'no usable key for the posting account'; return; }
+  // Idempotency: any reply of the account's own under this post counts as done, whatever it links to.
+  const mine = await timeline(a, { since_id: it.tweet_id! });
+  const existing = mine.find((p) => p.id !== it.tweet_id && (p.conversation_id === it.tweet_id ||
+    (p.referenced_tweets ?? []).some((r: any) => r.type === 'replied_to' && r.id === it.tweet_id)));
+  if (existing) { it.reply_id = existing.id; return; }
   try {
-    if (!(await keyIsAccount(a))) throw new Error('key not usable');
-    // Idempotency: an own reply in this conversation that already carries one of our links counts as done.
-    const mine = await timeline(a, { since_id: it.tweet_id! });
-    const existing = mine.find((p) => p.conversation_id === it.tweet_id && p.id !== it.tweet_id &&
-      (p.entities?.urls ?? []).some((u: any) => { try { return ours(new URL(u.expanded_url).hostname.toLowerCase()); } catch { return false; } }));
-    if (existing) { it.reply_id = existing.id; return; }
     const j = await x(a, 'POST', 'https://api.x.com/2/tweets', {}, { text, reply: { in_reply_to_tweet_id: it.tweet_id } });
     if (!j?.data?.id) throw new Error(JSON.stringify(j).slice(0, 160));
     it.reply_id = j.data.id;
   } catch (e) {
-    it.reply_tries = (it.reply_tries ?? 0) + 1;
-    console.error(`reply ${it.title}: ${(e as Error).message}`);
-    if (it.reply_tries >= MAX_TRIES) it.reply_skip = `the reply failed: ${String((e as Error).message).slice(0, 100)}`;
+    const m = String((e as Error).message ?? e);
+    console.error(`reply ${it.title}: ${m}`);
+    // Only a clear refusal from X is retried. A timeout or server error may still have posted the reply, so it is
+    // never sent again: the card asks a person to look.
+    if (/^X (@\S+ )?4\d\d|X_AUTH|X_QUOTA/.test(m)) {
+      it.reply_tries = (it.reply_tries ?? 0) + 1;
+      if (it.reply_tries >= MAX_TRIES) it.reply_skip = `X refused the reply: ${m.slice(0, 100)}`;
+    } else it.reply_skip = `unclear whether the reply went out (${m.slice(0, 60)}); please check the post`;
   }
 }
 

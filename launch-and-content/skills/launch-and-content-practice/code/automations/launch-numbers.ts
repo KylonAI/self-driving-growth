@@ -223,16 +223,16 @@ with sess as (
   select $session_id sid, any(person_id) pid, min(timestamp) sst,
     argMin(properties.$host, timestamp) h, argMin(properties.$pathname, timestamp) pth, argMin(properties.utm_campaign, timestamp) uc
   from events where event = '$pageview' and timestamp >= toDateTime('${st}', 'UTC') and timestamp < toDateTime('${en}', 'UTC') and $session_id != ''
-    and (properties.$referring_domain ilike '%t.co%' or properties.$referring_domain ilike '%x.com%' or properties.$referring_domain ilike '%twitter%' or properties.utm_source in ('x', 'twitter'))
+    and (lower(properties.$referring_domain) in ('t.co', 'x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com') or properties.utm_source in ('x', 'twitter'))
   group by sid
 ),
-xs as (select pid, max(${linkCond(targets)}) via_link, max(h in (${list(home)}) and pth = '/') via_home from sess group by pid),
+xs as (select pid, min(sst) fx, max(${linkCond(targets)}) via_link, max(${home.length ? `h in (${list(home)}) and pth = '/'` : '0'}) via_home from sess group by pid),
 idn as (select person_id pid, min(timestamp) fid from events where event = '${safe(SIGNUP_EVENT)}' and timestamp > toDateTime('${safe(SIGNUPS_SINCE)} 00:00:00', 'UTC') and person_id in (select pid from xs) group by pid),
 ev as (select person_id pid, countIf(event = '${safe(CREATED_EVENT)}') ncreated, countIf(event = '${safe(ACTIVATED_EVENT)}') nactive from events
   where person_id in (select pid from xs) and timestamp >= toDateTime('${st}', 'UTC') and timestamp < toDateTime('${en}', 'UTC') group by pid)
 select toString(xs.pid), xs.via_link, xs.via_home, toUnixTimestamp(idn.fid), ifNull(ev.ncreated, 0), ifNull(ev.nactive, 0)
 from xs join idn on idn.pid = xs.pid left join ev on ev.pid = xs.pid left join persons p on p.id = xs.pid
-where idn.fid >= toDateTime('${st}', 'UTC') and idn.fid < toDateTime('${en}', 'UTC') and ${team}
+where idn.fid >= toDateTime('${st}', 'UTC') and idn.fid < toDateTime('${en}', 'UTC') and idn.fid >= xs.fx and ${team}
 limit 5000`;
   return (await hogql(sql)).map((r) => ({ link: !!r[1], home: !!r[2], fid: Number(r[3]) * 1000, created: Number(r[4]) > 0, active: Number(r[5]) > 0 }));
 }
@@ -263,8 +263,10 @@ const all = cal_.filter((r) => r.data?.status === 'posted' && (r.data?.platform 
   .map((rec) => ({ rec, tid: tidOf(rec.data.post_url)!, at: postMs(tidOf(rec.data.post_url)!) }))
   .sort((p, q) => p.at - q.at);
 
+let failures = 0;
 for (let i = 0; i < all.length; i++) {
   const { rec, tid, at } = all[i];
+  try {
   if (at > NOW) continue;
   if (NOW - at > 8 * 86_400_000 && !S.launches[tid]) continue; // past the 7-day window and never tracked
   let L = S.launches[tid];
@@ -282,7 +284,8 @@ for (let i = 0; i < all.length; i++) {
   const gaps: string[] = [];
   let main: any = null, reply: any = null;
   try {
-    if (L.replyId === undefined && handle.toLowerCase() === a.handle.toLowerCase()) L.replyId = (await findLinkReply(a, tid))?.id ?? null;
+    // Look for the own reply with the link until it is found or the first checkpoint has gone out (it may be posted late).
+    if (!L.replyId && !L.done?.h24 && handle.toLowerCase() === a.handle.toLowerCase()) L.replyId = (await findLinkReply(a, tid))?.id ?? null;
     const got = await readPosts(a, [tid, ...(L.replyId ? [L.replyId] : [])]);
     main = got[tid] ?? null; reply = L.replyId ? got[L.replyId] ?? null : null;
     if (!main) gaps.push('X returned no data for the post');
@@ -382,7 +385,14 @@ for (let i = 0; i < all.length; i++) {
   cards++;
   L.done[due.key] = NOW;
   L.snaps = [...(L.snaps ?? []), { key: due.key, impressions: data.impressions ?? null, x_signups: data.x_signups ?? null }];
+  await saveState(S); // right after the card, so a later launch failing never posts this card again
+  } catch (e) {
+    // One launch failing (a write, a card) does not stop the others; it is tried again next hour.
+    failures++;
+    console.error(`launch ${tid}: ${String((e as Error).message).slice(0, 200)}`);
+  }
 }
 if (notes.length) await post(notes.join('\n'));
 await saveState(S);
-console.log(JSON.stringify({ tracked: Object.keys(S.launches).length, rows_written: wrote, cards, notes: notes.length }));
+console.log(JSON.stringify({ tracked: Object.keys(S.launches).length, rows_written: wrote, cards, notes: notes.length, failures }));
+if (failures) { console.error(`RUN_FAILED ${failures} launch(es) failed; they are retried next hour`); process.exit(1); }

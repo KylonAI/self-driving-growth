@@ -1,3 +1,5 @@
+> This is the general guide that ships with the data-app template. Where it uses an `opportunities` entity as its example, read it as `launches`; the Launch Calendar has no opportunities entity.
+
 # Data App Template — Usage Guide
 
 This file is the usage guide for the agent building on this template. It is

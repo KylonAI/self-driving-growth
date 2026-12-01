@@ -109,7 +109,7 @@ async function post(text: string) {
 // integration post) have a calendar record, then tell each series owner what is still open this week and how last
 // week's went. Schedule: cron "0 10 * * 1" in TIME_ZONE. Guide: ../../references/reminders.md.
 // Creates calendar records only when a week's record is missing; never edits or deletes existing ones.
-const TIME_ZONE_OFFSET_HOURS = __UTC_OFFSET_HOURS__; // the team's offset from UTC, e.g. 8 for Singapore (no DST) or -7
+const TIME_ZONE = '__TIME_ZONE__'; // the team's planning time zone, e.g. 'Asia/Singapore' or 'America/Los_Angeles'
 type Series = {
   key: string; // stable id, used in state
   name: string; // shown in titles and the message, e.g. 'Feature post'
@@ -122,18 +122,20 @@ type Series = {
   brief: string; // one or two sentences written into a new record's content
 };
 const SERIES: Series[] = __SERIES__;
+if (!SERIES.length) { console.log('no series configured; nothing to do'); process.exit(0); }
 // e.g. [{ key: 'feature', name: 'Feature post', titleMatch: 'feature post', launchType: 'feature', owner: 'user_xxx',
 //         account: 'brand', platform: 'x', brief: 'Weekly feature post. Which feature and which day are still open.' }]
 const DAY = 86_400_000;
 
-const local = new Date(NOW + TIME_ZONE_OFFSET_HOURS * 3600_000);
-const dow = (local.getUTCDay() + 6) % 7; // Monday = 0
-const monday = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - dow * DAY;
+const localYmd = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(NOW));
+const localDay = Date.parse(localYmd + 'T00:00:00Z'); // today in the team's time zone, as a UTC date
+const dow = (new Date(localDay).getUTCDay() + 6) % 7; // Monday = 0
+const monday = localDay - dow * DAY;
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const md = (ms: number) => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 type Week = { key: string; from: string; to: string; label: string };
-const thisWeek: Week = { key: ymd(monday), from: ymd(monday), to: ymd(monday + 6 * DAY), label: `week of ${md(monday)}` };
-const lastWeek: Week = { key: ymd(monday - 7 * DAY), from: ymd(monday - 7 * DAY), to: ymd(monday - DAY), label: `week of ${md(monday - 7 * DAY)}` };
+const thisWeek: Week = { key: ymd(monday), from: ymd(monday), to: ymd(monday + 6 * DAY), label: `week of ${ymd(monday)}` }; // ISO date: unique across years
+const lastWeek: Week = { key: ymd(monday - 7 * DAY), from: ymd(monday - 7 * DAY), to: ymd(monday - DAY), label: `week of ${ymd(monday - 7 * DAY)}` };
 
 const launches = await listAll('launches');
 const S = await lastState();

@@ -30,7 +30,7 @@ Then create the App, save each Automation with `DRY_RUN = true`, run each once, 
 
 ## Rules the templates keep
 
-- Nothing is posted unless a person set the launch to Ready to post; that status is the approval for the CTA reply. The reply is sent once: a reply of the account's own that already carries the team's link counts as done.
+- Nothing is posted unless a person set the launch to Ready to post; that status is the approval for the CTA reply. The reply is sent once: any reply of the account's own under the post counts as done, and a reply whose outcome is unclear (timeout, server error) is never sent again.
 - No automated likes or reposts. X's automation rules do not allow automated likes, and its authenticity policy treats one operator using several accounts to engage with the same post as inflating it. People like and repost by hand.
 - The numbers Automation only reads X and analytics. A source that fails is retried next hour; after 6 hours the card goes out with the gap named, and a stored number is never blanked.
 - Every Automation reads everything and writes nothing while `DRY_RUN` is true.

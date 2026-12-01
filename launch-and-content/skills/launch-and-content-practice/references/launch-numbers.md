@@ -11,7 +11,7 @@ From X, with the posting account's own key:
 - The account's own reply in the conversation that carries the team's link, its impressions and link clicks.
 
 From product analytics (PostHog in the template, through HogQL):
-- People whose session started from X (a t.co, x.com or twitter referrer, or `utm_source=x`) after the post and whose first signup event is after the post. The team's own email domains are left out.
+- People whose session started from X (referring domain exactly t.co, x.com or twitter.com, or `utm_source=x`) after the post, and whose first signup event is after both the post and their first visit from X. The team's own email domains are left out.
 - Signups through the link: those who landed on the linked page (or carried its `utm_campaign`). Counted up to each checkpoint.
 - All signups from X: counted until the next launch goes out, so two launches do not claim the same people.
 - Home page signups from X, created (for example a workspace or project) and activated (for example sent a first message), using the event names you set.
