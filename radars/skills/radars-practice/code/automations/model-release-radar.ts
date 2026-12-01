@@ -1,13 +1,15 @@
-// ===== Shared helpers: identical in every radar template in this folder, and the same block the marketing packs in
-// KylonAI/self-driving-business use (seo-geo-audit, social-media-intelligence, competitor-radar). Fill every
-// __PLACEHOLDER__ before saving. No credential is ever pasted into the code: public data and model calls go through
-// the Kylon proxy with the Automation's own identity.
+// ===== Shared helpers: identical in every radar template in this folder, and based on the shared helper block of the
+// marketing packs in KylonAI/self-driving-business (seo-geo-audit, social-media-intelligence, competitor-radar). Fill
+// every __PLACEHOLDER__ before saving. No credential is ever pasted into the code: model calls and data catalog reads go
+// through the Kylon proxy with the Automation's own identity, and some templates also fetch public feeds and public APIs
+// directly (no key, no log-in).
 import { ctx, proxy, state, sendMessage } from '@kylon/workflow-sdk';
 
 const MODEL = '__MODEL__'; // a Claude model for the written summary, for example a current Sonnet
-// Rehearsal switch: true reads everything (public data, the models, last run's state) and writes nothing: no message is
-// posted and no state is saved. Each skipped write is logged instead.
-const DRY_RUN = false;
+// Rehearsal switch. It ships ON: true reads everything (public data, the models, last run's state) and writes nothing:
+// no message is posted and no state is saved. Each skipped write is logged instead. Switch it to false after the first
+// run's log has been reviewed, or the Automation never posts.
+const DRY_RUN = true;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const NOW = new Date(ctx.now());
@@ -66,9 +68,47 @@ async function modelJson(system: string, input: unknown, maxTokens = 1500): Prom
   try { return a >= 0 && z > a ? JSON.parse(text.slice(a, z + 1)) : null; } catch { return null; }
 }
 
-/** Last run's saved state, or null on the first run. */
+// File names that look like domains and stay (skill.md, Node.js). Extensions that are also live domain endings (.sh, .zip) do not.
+const FILE_EXT = new Set(['md', 'mdx', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'ipynb', 'rb', 'java', 'kt', 'swift', 'cpp', 'hpp', 'php', 'json', 'yaml', 'yml', 'toml', 'txt', 'csv', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'mp4', 'html', 'css', 'lock', 'gguf', 'safetensors', 'onnx']);
+/** The model reads untrusted public text, and what it writes is posted, so every model-written string goes through this
+ *  before it is posted: links in a message come only from code (source URLs). Removes URLs, bare domains, email
+ *  addresses and markdown links (the link text stays), drops the @ of every mention (the name stays, nobody is tagged),
+ *  and collapses whitespace. `allow` keeps exact handles ('@name' or 'name') and domains or URLs ('example.com'). */
+function cleanModelText(text: unknown, allow: string[] = []): string {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const kept: string[] = [];
+  const keep = (m: string) => `\u0000${kept.push(m) - 1}\u0000`;
+  let s = String(text ?? '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1') // markdown link or image: keep the text
+    .replace(/<(?:https?|ftp):\/\/[^>]*>/gi, '') // autolink
+    .replace(/[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi, ''); // email address
+  for (const a of allow.map((x) => String(x ?? '').trim()).filter(Boolean)) {
+    if (a.includes('.')) { // a domain or URL: the same host, any scheme or path
+      const host = a.replace(/^[a-z]+:\/\//i, '').replace(/^www\./i, '').replace(/\/.*$/, '');
+      s = s.replace(new RegExp(`(?<![\\w.@/-])(?:https?:\\/\\/)?(?:www\\.)?${esc(host)}(?![\\w-]|\\.[a-z0-9])(?:\\/[^\\s<>()\\[\\]]*)?`, 'gi'), keep);
+    } else s = s.replace(new RegExp(`(?<![\\w@])@${esc(a.replace(/^@/, ''))}(?!\\w)`, 'gi'), keep);
+  }
+  s = s
+    .replace(/\b(?:https?|ftp):\/\/[^\s<>()[\]]*|\bwww\.[^\s<>()[\]]*/gi, '') // URL
+    .replace(/(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})(?![\w-])(?:\/[^\s<>()[\]]*)?/gi, (m, tld: string) =>
+      (FILE_EXT.has(tld.toLowerCase()) && !m.includes('/') ? m : '')) // bare domain, not a file name like skill.md
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b(?:[:/][^\s<>()[\]]*)?/g, '') // IP address
+    .replace(/(?<![\w@])@(\w{1,30})/g, '$1') // mention: drop the @
+    .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => kept[Number(i)])
+    .replace(/\(\s*\)|\[\s*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;:!?)])/g, '$1');
+  return s.trim();
+}
+
+/** Last run's saved state, or null on the first run (the read succeeded and found nothing). A failed read throws, so
+ *  the run fails visibly instead of starting from scratch and overwriting the saved state. */
 async function lastState(): Promise<any | null> {
-  try { const g = await state.get({ view: 'latest' }); return g?.found ? g.state : null; } catch (e) { console.error('state read', String(e).slice(0, 200)); return null; }
+  let g: { found?: boolean; state?: any } | null | undefined;
+  try { g = await state.get({ view: 'latest' }); } catch (e) { throw new Error(`state read failed, run stopped so the saved state is kept: ${String((e as any)?.message ?? e).slice(0, 200)}`); }
+  if (g?.found === false) return null;
+  if (g?.found === true && g.state !== null && g.state !== undefined) return g.state;
+  throw new Error('state read gave no usable answer, run stopped so the saved state is kept');
 }
 /** Save this run's state; a dry run never saves. */
 async function saveState(value: Record<string, unknown>) {
@@ -127,7 +167,7 @@ const MAX_JUDGE_BATCHES = 3; // model calls per run; items beyond this are judge
 const ITEMS_PER_SOURCE = 40;
 const NEW_WINDOW_MS = 7 * 864e5; // items dated older than this are recorded, never posted
 const HOLD_MS = 72 * 3600e3; // supporting-only events wait this long for first-party evidence, then are dropped
-const SEEN_TTL_MS = 45 * 864e5;
+const SEEN_TTL_MS = 45 * 864e5; // an item is forgotten this long after its source last listed it
 const EVENT_TTL_MS = 30 * 864e5;
 // Heat levels. X numbers are a sample of top recent posts, good for hot versus cold, not an absolute count.
 const HIGH = { xTopLikes: 1000, hnPoints: 300, score: 800 };
@@ -192,13 +232,13 @@ function parseFeed(xml: string): { title: string; link: string; date?: string; b
 }
 
 // ----- Collect -----
-type Task = { name: string; run: () => Promise<Item[]> };
+type Task = { name: string; key: string; run: () => Promise<Item[]> }; // key: stable id of the source across runs
 function tasks(): Task[] {
   const t: Task[] = [];
   for (const lab of LABS) {
-    for (const url of lab.feeds ?? []) t.push({ name: `${lab.name} feed`, run: async () =>
+    for (const url of lab.feeds ?? []) t.push({ name: `${lab.name} feed`, key: `feed:${url}`, run: async () =>
       parseFeed(await pageText(url)).slice(0, ITEMS_PER_SOURCE).map((e) => ({ id: `feed:${e.link}`, source: `${lab.name} blog`, kind: 'announce' as Kind, lab: lab.name, title: e.title, url: e.link, published: e.date, text: short(e.body, 400) })) });
-    for (const p of lab.pages ?? []) t.push({ name: `${lab.name} news page`, run: async () => {
+    for (const p of lab.pages ?? []) t.push({ name: `${lab.name} news page`, key: `page:${p.url}`, run: async () => {
       const text = await pageText(p.url);
       const origin = new URL(p.url).origin;
       const re = new RegExp(`(?:href="|\\]\\()((?:https?://[^/"\\s)]+)?${p.linkPattern})`, 'g');
@@ -207,20 +247,20 @@ function tasks(): Task[] {
       if (!links.size) throw new Error('no article links');
       return [...links].slice(0, ITEMS_PER_SOURCE).map((l) => ({ id: `page:${l}`, source: `${lab.name} news`, kind: 'announce' as Kind, lab: lab.name, title: (l.split('/').filter(Boolean).pop() ?? l).replace(/-/g, ' '), url: l }));
     } });
-    for (const c of lab.catalogs ?? []) t.push({ name: `${lab.name} model list`, run: async () => {
+    for (const c of lab.catalogs ?? []) t.push({ name: `${lab.name} model list`, key: `catalog:${c.url}`, run: async () => {
       const ids = new Set<string>();
       for (const m of (await pageText(c.url)).toLowerCase().matchAll(new RegExp(c.idPattern, 'g'))) { const id = m[0].replace(/[.-]+$/, ''); if (id.length <= 48) ids.add(id); }
       if (!ids.size) throw new Error('no model ids found');
       return [...ids].map((id) => ({ id: `catalog:${lab.name}:${id}`, source: `${lab.name} model list`, kind: 'catalog' as Kind, lab: lab.name, title: id, url: c.url }));
     } });
-    for (const org of lab.hfOrgs ?? []) t.push({ name: `Hugging Face ${org}`, run: async () => {
+    for (const org of lab.hfOrgs ?? []) t.push({ name: `Hugging Face ${org}`, key: `hf:${org}`, run: async () => {
       const list: any[] = await fetchJson(`https://huggingface.co/api/models?author=${encodeURIComponent(org)}&sort=createdAt&direction=-1&limit=30`);
       return (list ?? []).map((m) => String(m.id ?? m.modelId ?? '')).filter((id) => id && !QUANT.test(id)).map((id) => {
         const m = list.find((x) => (x.id ?? x.modelId) === id);
         return { id: `hf:${id}`, source: 'Hugging Face', kind: 'weights' as Kind, lab: lab.name, title: id, url: `https://huggingface.co/${id}`, published: isoOr(m?.createdAt), text: [m?.pipeline_tag, (m?.tags ?? []).filter((x: string) => /^(base_model|arxiv|license):/.test(x)).slice(0, 4).join(' ')].filter(Boolean).join(' | ') };
       });
     } });
-    for (const org of lab.githubOrgs ?? []) t.push({ name: `GitHub ${org}`, run: async () => {
+    for (const org of lab.githubOrgs ?? []) t.push({ name: `GitHub ${org}`, key: `gh:${org}`, run: async () => {
       const r = await fetch(`https://api.github.com/orgs/${encodeURIComponent(org)}/repos?sort=created&direction=desc&per_page=8`, { headers: { ...UA, accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20_000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return ((await r.json()) as any[]).map((g) => ({ id: `gh:${g.full_name}`, source: 'GitHub', kind: 'github_repo' as Kind, lab: lab.name, title: g.full_name, url: g.html_url, published: isoOr(g.created_at), text: short(g.description, 200) }));
@@ -230,7 +270,7 @@ function tasks(): Task[] {
   const handles = LABS.flatMap((l) => (l.xHandles ?? []).map((h) => ({ h: h.replace(/^@/, ''), lab: l.name })));
   for (let i = 0; i < handles.length; i += 8) {
     const group = handles.slice(i, i + 8);
-    t.push({ name: `X official ${group.map((g) => '@' + g.h).join(' ')}`, run: async () => {
+    t.push({ name: `X official ${group.map((g) => '@' + g.h).join(' ')}`, key: `x:${group.map((g) => g.h.toLowerCase()).join(',')}`, run: async () => {
       const out = await data('treg.x.search.posts', { q: `(${group.map((g) => `from:${g.h}`).join(' OR ')}) -filter:replies -filter:retweets` });
       return ((out?.posts ?? []) as any[]).map((p) => {
         const handle = String(p.authorUsername ?? p.author?.userName ?? p.user?.screen_name ?? '');
@@ -239,20 +279,20 @@ function tasks(): Task[] {
       }).filter((x): x is NonNullable<typeof x> => x !== null);
     } });
   }
-  for (const repo of FRAMEWORK_REPOS) t.push({ name: `Framework ${repo}`, run: async () =>
+  for (const repo of FRAMEWORK_REPOS) t.push({ name: `Framework ${repo}`, key: `fw:${repo}`, run: async () =>
     parseFeed(await rawText(`https://github.com/${repo}/releases.atom`)).slice(0, 15).map((e) => {
       // keep the lines that talk about models, so the judge sees which support was added
       const lines = e.body.split(/(?<=[.;])\s+|\s(?=[-*]\s)/).filter((s) => /model|support|arch|new |add/i.test(s)).join(' ');
       return { id: `fw:${repo}:${e.link}`, source: repo, kind: 'framework' as Kind, title: `${repo} ${e.title}`, url: e.link, published: e.date, text: short(lines || e.body, 1400) };
     }) });
-  if (THIRD_PARTY_CATALOG && !THIRD_PARTY_CATALOG.startsWith('__')) t.push({ name: 'Third-party API catalog', run: async () => {
+  if (THIRD_PARTY_CATALOG && !THIRD_PARTY_CATALOG.startsWith('__')) t.push({ name: 'Third-party API catalog', key: `api:${THIRD_PARTY_CATALOG}`, run: async () => {
     const j = await fetchJson(THIRD_PARTY_CATALOG, 40_000);
     return ((j?.data ?? []) as any[]).filter((m) => m?.id).map((m) => {
       const id = String(m.id).split(':')[0];
       return { id: `api:${id}`, source: `Third-party API (${new URL(THIRD_PARTY_CATALOG).hostname})`, kind: 'api_listing' as Kind, title: `${m.name ?? id} (${id})`, url: THIRD_PARTY_MODEL_PAGE.includes('{id}') ? THIRD_PARTY_MODEL_PAGE.replace('{id}', id) : THIRD_PARTY_CATALOG, published: isoOr(m.created), text: short(m.description, 300) };
     });
   } });
-  if (WATCH_ARXIV) t.push({ name: 'arXiv', run: async () => {
+  if (WATCH_ARXIV) t.push({ name: 'arXiv', key: 'arxiv', run: async () => {
     const q = encodeURIComponent('(cat:cs.CL OR cat:cs.LG OR cat:cs.AI OR cat:cs.CV) AND (ti:"technical report" OR ti:"model card" OR ti:"system card")');
     const xml = await rawText(`https://export.arxiv.org/api/query?search_query=${q}&sortBy=submittedDate&sortOrder=descending&max_results=${ITEMS_PER_SOURCE}`, 60_000);
     return parseFeed(xml).map((e) => ({ id: `arxiv:${e.link.replace(/v\d+$/, '')}`, source: 'arXiv', kind: 'paper' as Kind, title: e.title, url: e.link, published: e.date, text: short(e.body, 300) }));
@@ -331,33 +371,37 @@ function heatLines(h?: Heat): string[] {
   const trend = h.prevScore === undefined ? '' : h.score > h.prevScore * 1.2 ? ', rising' : h.score < h.prevScore * 0.8 ? ', cooling' : ', steady';
   const out = [`**Live heat: ${h.level}** (as of ${when(h.at)}${trend})`];
   if (h.x) out.push(`- X, top posts of the last 24 hours (${h.x.n} sampled): ${fmt(h.x.views)} views, ${fmt(h.x.likes)} likes${h.x.top ? `; top [@${md(h.x.top.handle)}](${h.x.top.url}) ${fmt(h.x.top.likes)} likes` : ''}`);
-  if (h.hn?.top) out.push(`- Hacker News: ${h.hn.n} stories, top [${md(short(h.hn.top.title, 60))}](${h.hn.top.url}) ${h.hn.top.points} points, ${h.hn.top.comments} comments`);
+  if (h.hn?.top) out.push(`- Hacker News: ${h.hn.n} stories, top [${md(short(cleanModelText(h.hn.top.title), 60))}](${h.hn.top.url}) ${h.hn.top.points} points, ${h.hn.top.comments} comments`);
   for (const r of h.hf ?? []) out.push(`- Hugging Face [${r.repo}](https://huggingface.co/${r.repo}): ${fmt(r.likes)} likes, ${fmt(r.downloads)} downloads`);
   return out;
 }
 
 // ----- Messages -----
-const title = (e: Ev) => md(e.name.toLowerCase().startsWith(e.lab.toLowerCase()) ? e.name : `${e.lab} ${e.name}`);
+// The judge's name, key and summary are model text and post and page titles are untrusted text: all go through
+// cleanModelText, so every link in a message is a source URL from the code. Repo and model ids are shown as listed.
+const evName = (e: Ev) => cleanModelText(e.name) || e.key;
+const title = (e: Ev) => md(evName(e).toLowerCase().startsWith(e.lab.toLowerCase()) ? evName(e) : `${e.lab} ${evName(e)}`);
+const srcTitle = (kind: Kind, t: string) => md(short(kind === 'weights' || kind === 'github_repo' || kind === 'catalog' ? t : cleanModelText(t), 70));
 function eventMessage(e: Ev): string {
   const status = STATUS_ORDER.filter((s) => e.status.includes(s)).map((s) => STATUS_LABEL[s]);
   const sources: string[] = [];
   for (const k of Object.keys(KIND_LABEL) as Kind[]) {
     const xs = e.evidence.filter((x) => x.kind === k).sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
     if (!xs.length) continue;
-    const shown = xs.slice(0, 2).map((x) => `[${md(short(x.title, 70))}](${x.url})${x.at ? ` (${when(x.at)})` : ''}`).join(', ');
+    const shown = xs.slice(0, 2).map((x) => `[${srcTitle(x.kind, x.title) || 'source'}](${x.url})${x.at ? ` (${when(x.at)})` : ''}`).join(', ');
     sources.push(`- ${KIND_LABEL[k]}: ${shown}${xs.length > 2 ? ` and ${xs.length - 2} more` : ''}`);
   }
   return [
     `**New model: ${title(e)}** (${CHANGE_LABEL[e.change] ?? 'new model'})`,
     `Status: ${status.join(', ') || 'seen'}`,
-    e.summary,
+    cleanModelText(e.summary),
     '',
     ...heatLines(e.heat),
     '',
     '**Original sources**',
     ...sources,
     '',
-    `Event \`${e.key}\` | first seen ${when(e.firstSeen)}`,
+    `Event \`${cleanModelText(e.key)}\` | first seen ${when(e.firstSeen)}`,
   ].join('\n').replace(/\n{3,}/g, '\n\n');
 }
 const statusOf = (it: Item, v: Verdict): string =>
@@ -372,16 +416,28 @@ const firstRun = !prev?.seen;
 const seen: Record<string, number> = prev?.seen ?? {};
 const events: Record<string, Ev> = prev?.events ?? {};
 const nowMs = NOW.getTime();
-
 const taskList = tasks();
-const results = await pool(taskList, 6, async (t) => { try { return await t.run(); } catch (e) { gaps.push(`${t.name}: ${short((e as Error)?.message ?? e, 80)}`); return [] as Item[]; } });
+const results = await pool(taskList, 6, async (t) => { try { return await t.run(); } catch (e) { gaps.push(`${t.name}: ${short((e as Error)?.message ?? e, 80)}`); return null; } });
+// An undated item (a news page link, a model id in a list) is new only if its source was also read in the last 45 days,
+// so it really appeared since. A source added later, or unreadable for longer, records its undated items as a baseline.
+// State saved before this was tracked has no sourceOk: every source then counts as read.
+const sourceOk: Record<string, number> = {};
+const baseline = new Set<string>();
+const dated = (it: Item) => Number.isFinite(Date.parse(it.published ?? ''));
+taskList.forEach((t, i) => {
+  const last: number | undefined = prev?.sourceOk ? prev.sourceOk[t.key] : nowMs;
+  const items = results[i];
+  if (!items) { if (prev?.sourceOk?.[t.key]) sourceOk[t.key] = prev.sourceOk[t.key]; return; }
+  if (!firstRun && (last === undefined || nowMs - last > SEEN_TTL_MS)) for (const it of items) if (!dated(it)) baseline.add(it.id);
+  sourceOk[t.key] = nowMs;
+});
 const byId = new Map<string, Item>();
-for (const it of results.flat()) if (!byId.has(it.id)) byId.set(it.id, it);
+for (const it of results.flat()) if (it && !byId.has(it.id)) byId.set(it.id, it);
 const all = [...byId.values()];
 if (!all.length) throw new Error(`every source failed: ${gaps.join('; ')}`);
 
 const fresh = all.filter((it) => {
-  if (seen[it.id]) return false;
+  if (seen[it.id] || baseline.has(it.id)) return false;
   const t = it.published ? Date.parse(it.published) : NaN;
   if (firstRun) return FIRST_RUN_LOOKBACK_HOURS > 0 && Number.isFinite(t) && nowMs - t <= FIRST_RUN_LOOKBACK_HOURS * 3600e3;
   return !(Number.isFinite(t) && nowMs - t > NEW_WINDOW_MS);
@@ -396,7 +452,8 @@ for (let i = 0; i < toJudge.length; i += JUDGE_BATCH) {
   try { for (const v of await judge(batch, known)) verdicts.push({ it: batch[v.i], v }); }
   catch (e) { for (const it of batch) retryLater.add(it.id); gaps.push(`judge (${batch.length} items, retried next run): ${short((e as Error)?.message, 80)}`); }
 }
-for (const it of all) if (!retryLater.has(it.id)) seen[it.id] = seen[it.id] ?? nowMs;
+// Every item still listed this run is refreshed, so an item is forgotten only 45 days after its source stopped listing it.
+for (const it of all) if (!retryLater.has(it.id)) seen[it.id] = nowMs;
 for (const [k, t] of Object.entries(seen)) if (nowMs - t > SEEN_TTL_MS) delete seen[k];
 
 // Merge verdicts into events: one event per release, evidence accumulates on it.
@@ -422,7 +479,7 @@ for (const { it, v } of verdicts) {
   if (!e.summary && v.summary) e.summary = v.summary;
   if (!e.status.includes(st)) {
     e.status.push(st);
-    if (e.postedAt) e.notes.push(`now ${STATUS_LABEL[st]} (source: [${md(short(it.title, 70))}](${it.url})).`);
+    if (e.postedAt) e.notes.push(`now ${STATUS_LABEL[st]} (source: [${srcTitle(it.kind, it.title) || 'source'}](${it.url})).`);
   }
 }
 
@@ -435,7 +492,7 @@ for (const [k, e] of Object.entries(events)) {
 }
 for (const [k, e] of Object.entries(events)) if (nowMs - Date.parse(e.updated) > EVENT_TTL_MS) delete events[k]; // a quiet event is forgotten after 30 days
 
-const snapshot = () => ({ seen, events, lastRun: NOW.toISOString() });
+const snapshot = () => ({ seen, events, sourceOk, lastRun: NOW.toISOString() });
 const footer = gaps.length ? `\n\n_Sources unavailable this run: ${gaps.map((g) => md(short(g, 90))).join('; ')}_` : '';
 let heatBudget = MAX_HEAT_REFRESH;
 let postError: unknown = null;
@@ -466,7 +523,7 @@ for (const e of due) {
   if (e.heat?.level === 'High' && !e.hotNoted) {
     e.hotNoted = true;
     const h = e.heat;
-    const top = h.x?.top ? ` (top post [@${md(h.x.top.handle)}](${h.x.top.url}), ${fmt(h.x.top.likes)} likes)` : h.hn?.top ? ` (top HN story [${md(short(h.hn.top.title, 60))}](${h.hn.top.url}), ${h.hn.top.points} points)` : '';
+    const top = h.x?.top ? ` (top post [@${md(h.x.top.handle)}](${h.x.top.url}), ${fmt(h.x.top.likes)} likes)` : h.hn?.top ? ` (top HN story [${md(short(cleanModelText(h.hn.top.title), 60))}](${h.hn.top.url}), ${h.hn.top.points} points)` : '';
     e.notes.push(`heat reached High${top}.`);
   }
 }
@@ -474,7 +531,7 @@ for (const e of due) {
 // 3) One follow-up message carrying every update line of this run, each naming its event.
 const withNotes = Object.values(events).filter((e) => e.postedAt && e.notes.length);
 if (withNotes.length && !postError) {
-  const lines = withNotes.map((e) => `- **${title(e)}** (\`${e.key}\`): ${e.notes.join(' ')}${e.heat && !e.notes.some((n) => n.startsWith('heat')) ? ` Heat: ${e.heat.level}.` : ''}`);
+  const lines = withNotes.map((e) => `- **${title(e)}** (\`${cleanModelText(e.key)}\`): ${e.notes.join(' ')}${e.heat && !e.notes.some((n) => n.startsWith('heat')) ? ` Heat: ${e.heat.level}.` : ''}`);
   try {
     await post(['**Model release updates**', ...lines].join('\n') + (opened.length ? '' : footer));
     for (const e of withNotes) e.notes = [];
@@ -483,7 +540,7 @@ if (withNotes.length && !postError) {
 
 await saveState(snapshot()); // notes that failed to post stay in state and go out next run
 console.log(JSON.stringify({
-  firstRun, sources: taskList.length, sourceErrors: gaps.length, items: all.length, fresh: fresh.length, judged: toJudge.length,
+  firstRun, sources: taskList.length, sourceErrors: gaps.length, items: all.length, baselineUndated: baseline.size, fresh: fresh.length, judged: toJudge.length,
   majorVerdicts: verdicts.filter(({ v }) => v.release && v.tier === 'major').length, minorOrUnwatched: minor,
   opened, deferred, updates: withNotes.map((e) => e.name), heldForFirstParty: held, gaps,
 }, null, 1));

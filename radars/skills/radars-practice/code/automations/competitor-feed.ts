@@ -1,13 +1,15 @@
-// ===== Shared helpers: identical in every radar template in this folder, and the same block the marketing packs in
-// KylonAI/self-driving-business use (seo-geo-audit, social-media-intelligence, competitor-radar). Fill every
-// __PLACEHOLDER__ before saving. No credential is ever pasted into the code: public data and model calls go through
-// the Kylon proxy with the Automation's own identity.
+// ===== Shared helpers: identical in every radar template in this folder, and based on the shared helper block of the
+// marketing packs in KylonAI/self-driving-business (seo-geo-audit, social-media-intelligence, competitor-radar). Fill
+// every __PLACEHOLDER__ before saving. No credential is ever pasted into the code: model calls and data catalog reads go
+// through the Kylon proxy with the Automation's own identity, and some templates also fetch public feeds and public APIs
+// directly (no key, no log-in).
 import { ctx, proxy, state, sendMessage } from '@kylon/workflow-sdk';
 
 const MODEL = '__MODEL__'; // a Claude model for the written summary, for example a current Sonnet
-// Rehearsal switch: true reads everything (public data, the models, last run's state) and writes nothing: no message is
-// posted and no state is saved. Each skipped write is logged instead.
-const DRY_RUN = false;
+// Rehearsal switch. It ships ON: true reads everything (public data, the models, last run's state) and writes nothing:
+// no message is posted and no state is saved. Each skipped write is logged instead. Switch it to false after the first
+// run's log has been reviewed, or the Automation never posts.
+const DRY_RUN = true;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const NOW = new Date(ctx.now());
@@ -66,9 +68,47 @@ async function modelJson(system: string, input: unknown, maxTokens = 1500): Prom
   try { return a >= 0 && z > a ? JSON.parse(text.slice(a, z + 1)) : null; } catch { return null; }
 }
 
-/** Last run's saved state, or null on the first run. */
+// File names that look like domains and stay (skill.md, Node.js). Extensions that are also live domain endings (.sh, .zip) do not.
+const FILE_EXT = new Set(['md', 'mdx', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'ipynb', 'rb', 'java', 'kt', 'swift', 'cpp', 'hpp', 'php', 'json', 'yaml', 'yml', 'toml', 'txt', 'csv', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'mp4', 'html', 'css', 'lock', 'gguf', 'safetensors', 'onnx']);
+/** The model reads untrusted public text, and what it writes is posted, so every model-written string goes through this
+ *  before it is posted: links in a message come only from code (source URLs). Removes URLs, bare domains, email
+ *  addresses and markdown links (the link text stays), drops the @ of every mention (the name stays, nobody is tagged),
+ *  and collapses whitespace. `allow` keeps exact handles ('@name' or 'name') and domains or URLs ('example.com'). */
+function cleanModelText(text: unknown, allow: string[] = []): string {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const kept: string[] = [];
+  const keep = (m: string) => `\u0000${kept.push(m) - 1}\u0000`;
+  let s = String(text ?? '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1') // markdown link or image: keep the text
+    .replace(/<(?:https?|ftp):\/\/[^>]*>/gi, '') // autolink
+    .replace(/[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi, ''); // email address
+  for (const a of allow.map((x) => String(x ?? '').trim()).filter(Boolean)) {
+    if (a.includes('.')) { // a domain or URL: the same host, any scheme or path
+      const host = a.replace(/^[a-z]+:\/\//i, '').replace(/^www\./i, '').replace(/\/.*$/, '');
+      s = s.replace(new RegExp(`(?<![\\w.@/-])(?:https?:\\/\\/)?(?:www\\.)?${esc(host)}(?![\\w-]|\\.[a-z0-9])(?:\\/[^\\s<>()\\[\\]]*)?`, 'gi'), keep);
+    } else s = s.replace(new RegExp(`(?<![\\w@])@${esc(a.replace(/^@/, ''))}(?!\\w)`, 'gi'), keep);
+  }
+  s = s
+    .replace(/\b(?:https?|ftp):\/\/[^\s<>()[\]]*|\bwww\.[^\s<>()[\]]*/gi, '') // URL
+    .replace(/(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})(?![\w-])(?:\/[^\s<>()[\]]*)?/gi, (m, tld: string) =>
+      (FILE_EXT.has(tld.toLowerCase()) && !m.includes('/') ? m : '')) // bare domain, not a file name like skill.md
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b(?:[:/][^\s<>()[\]]*)?/g, '') // IP address
+    .replace(/(?<![\w@])@(\w{1,30})/g, '$1') // mention: drop the @
+    .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => kept[Number(i)])
+    .replace(/\(\s*\)|\[\s*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;:!?)])/g, '$1');
+  return s.trim();
+}
+
+/** Last run's saved state, or null on the first run (the read succeeded and found nothing). A failed read throws, so
+ *  the run fails visibly instead of starting from scratch and overwriting the saved state. */
 async function lastState(): Promise<any | null> {
-  try { const g = await state.get({ view: 'latest' }); return g?.found ? g.state : null; } catch (e) { console.error('state read', String(e).slice(0, 200)); return null; }
+  let g: { found?: boolean; state?: any } | null | undefined;
+  try { g = await state.get({ view: 'latest' }); } catch (e) { throw new Error(`state read failed, run stopped so the saved state is kept: ${String((e as any)?.message ?? e).slice(0, 200)}`); }
+  if (g?.found === false) return null;
+  if (g?.found === true && g.state !== null && g.state !== undefined) return g.state;
+  throw new Error('state read gave no usable answer, run stopped so the saved state is kept');
 }
 /** Save this run's state; a dry run never saves. */
 async function saveState(value: Record<string, unknown>) {
@@ -89,7 +129,8 @@ async function post(text: string) {
 // Reads each competitor's LinkedIn company page and founders, official TikTok, YouTube and X accounts, and creator posts
 // on TikTok, YouTube and X that name the product. Keeps only posts not reported before (deduped by URL in state), has
 // one tool-free model call label them and write the "what to watch" and "what we could borrow" lines, and posts ONE
-// digest. Every item links to its source post; the model never writes a link. Nothing new: nothing is posted.
+// digest. Every item links to its source post; everything the model writes goes through cleanModelText, so no link or
+// mention it writes reaches the message. Nothing new: nothing is posted.
 
 type Competitor = {
   name: string;                // display name in the digest
@@ -122,7 +163,11 @@ const SEEN_KEEP = 4000;           // URLs remembered for dedupe
 const TYPES = ['launch', 'feature', 'pricing', 'partnership', 'hiring', 'event', 'creator', 'paid', 'other'] as const;
 type Kind = (typeof TYPES)[number];
 // Sponsor, partner and discount-code wording in a caption or description: a paid signal the source itself gives.
-const PAID = /#(ad|ads|sponsored|partner|\w+partner|paidpartnership)\b|sponsor(ed|ing|s)?\b|paid partnership|\b(use )?code [A-Z0-9]{4,}\b|\bref\.[a-z0-9-]+\.(com|ai|io)/i;
+// Tags and wording match in any case; a discount code is case-sensitive: "code" then a capitalised code with a digit
+// (SAVE20) or at least five capitals (KYLON), so "code with", "code that" or "code 2026" never counts.
+const PAID_WORDS = /#(ad|ads|sponsored|partner|\w+partner|paidpartnership)\b|sponsor(ed|ing|s)?\b|paid partnership|\bref\.[a-z0-9-]+\.(com|ai|io)/i;
+const PAID_CODE = /\b(?:[Cc]ode|CODE):? (?:(?=[A-Z0-9]{4,}\b)(?=[0-9]*[A-Z])[A-Z]*[0-9][A-Z0-9]*|[A-Z]{5,})\b/;
+const paidText = (t: string) => PAID_WORDS.test(t) || PAID_CODE.test(t);
 const WINDOW_MS = WINDOW_HOURS * 3_600_000;
 const fresh = (iso: string | null | undefined) => !!iso && Number.isFinite(Date.parse(iso)) && NOW.getTime() - Date.parse(iso) <= WINDOW_MS && Date.parse(iso) <= NOW.getTime() + 3_600_000;
 // YouTube lists give only a relative age; this keeps anything that could be inside the window, the exact date is checked after.
@@ -136,6 +181,8 @@ type Item = {
   kind?: Kind; why?: string;
 };
 const PLATFORM_NAME: Record<Platform, string> = { linkedin: 'LinkedIn', tiktok: 'TikTok', youtube: 'YouTube', x: 'X' };
+/** The post author's own @handle (TikTok and X), the only mention model text about that post may keep. */
+const ownHandle = (i: Item) => (i.account.startsWith('@') ? [i.account] : []);
 
 /** One URL per post: LinkedIn and X links lose their tracking query, so the same post always dedupes. */
 function canon(url: string): string {
@@ -168,7 +215,7 @@ async function linkedinCompany(c: Competitor, slug: string): Promise<Item[]> {
     const text = String(src?.content || p.content || '');
     out.push({ competitor: c.name, platform: 'linkedin', source: 'company page', account: p.author?.name || c.name, url, published: at!,
       text: repost ? `Reposted ${src?.author?.name || 'a post'}: ${text}` : text,
-      views: null, likes: num(e.likes), comments: num(e.comments), paidHint: PAID.test(text) });
+      views: null, likes: num(e.likes), comments: num(e.comments), paidHint: paidText(text) });
   }
   return out;
 }
@@ -184,7 +231,7 @@ async function linkedinFounder(c: Competitor, handle: string): Promise<Item[]> {
     if (!fresh(at) || !text.trim() || !(p.shareUrl || id)) continue;
     out.push({ competitor: c.name, platform: 'linkedin', source: 'founder', account: p.profile?.name || handle, published: at!,
       url: p.shareUrl || `https://www.linkedin.com/feed/update/urn:li:activity:${id}/`, text,
-      views: null, likes: num(p.reactionCount), comments: num(p.commentCount), paidHint: PAID.test(text) });
+      views: null, likes: num(p.reactionCount), comments: num(p.commentCount), paidHint: paidText(text) });
   }
   return out;
 }
@@ -205,7 +252,7 @@ function tiktokVideo(c: Competitor, item: any, source: Item['source']): Item | n
   if (!id || !handle || !fresh(at)) return null;
   const text = String(item.desc ?? item.content_desc ?? '');
   return { competitor: c.name, platform: 'tiktok', source, account: '@' + handle, url: `https://www.tiktok.com/@${handle}/video/${id}`, text, published: at!,
-    views: num(st.play_count ?? st.playCount), likes: num(st.digg_count ?? st.diggCount), comments: num(st.comment_count ?? st.commentCount), paidHint: PAID.test(text) };
+    views: num(st.play_count ?? st.playCount), likes: num(st.digg_count ?? st.diggCount), comments: num(st.comment_count ?? st.commentCount), paidHint: paidText(text) };
 }
 async function tiktokOfficial(c: Competitor, handle: string): Promise<Item[]> {
   const res = await data('tikhub.x.tiktok-app-v3-fetch-user-post-videos', { unique_id: handle.replace(/^@/, ''), count: 20 }, true);
@@ -244,7 +291,7 @@ function youtubeItem(c: Competitor, r: YtRow, source: Item['source']): Item | nu
   if (!r.id || !fresh(r.published)) return null;
   const text = `${r.title}\n${r.desc}`.trim();
   return { competitor: c.name, platform: 'youtube', source, account: r.channel || r.channelId, url: `https://www.youtube.com/watch?v=${r.id}`, text,
-    published: r.published!, views: r.views, likes: r.likes, comments: null, paidHint: PAID.test(r.desc) };
+    published: r.published!, views: r.views, likes: r.likes, comments: null, paidHint: paidText(r.desc) };
 }
 async function youtubeOfficial(c: Competitor, chid: string): Promise<Item[]> {
   let rows: YtRow[];
@@ -282,7 +329,7 @@ function xItem(c: Competitor, p: any, source: Item['source']): Item | null {
   const at = iso(p?.createdUtc ?? p?.created_at ?? p?.createdAt);
   if (!id || !handle || !fresh(at) || /^RT @/.test(text) || p?.isReply) return null;
   return { competitor: c.name, platform: 'x', source, account: '@' + handle, url: `https://x.com/${handle}/status/${id}`, text, published: at!,
-    views: num(p.viewCount ?? p.views), likes: num(p.likeCount ?? p.likes ?? p.favorites), comments: num(p.replyCount), paidHint: PAID.test(text) };
+    views: num(p.viewCount ?? p.views), likes: num(p.likeCount ?? p.likes ?? p.favorites), comments: num(p.replyCount), paidHint: paidText(text) };
 }
 async function xOfficial(c: Competitor, handles: string[]): Promise<Item[]> {
   const q = `(${handles.map((h) => 'from:' + h.replace(/^@/, '')).join(' OR ')}) within_time:${WINDOW_HOURS}h -filter:replies -filter:nativeretweets`;
@@ -355,7 +402,7 @@ Shape: {"items":[{"i":0,"type":"launch","why":"..."}],"watch":[{"text":"...","i"
     const it = items[Number(j?.i)];
     if (!it) continue;
     it.kind = (TYPES as readonly string[]).includes(j.type) ? j.type : 'other';
-    it.why = short(j.why, 160);
+    it.why = short(cleanModelText(j.why, ownHandle(it)), 160); // model text: no links or mentions except the post's own author
   }
   for (const it of items) if (!it.kind && it.paidHint) it.kind = 'paid';
 
@@ -363,15 +410,18 @@ Shape: {"items":[{"i":0,"type":"launch","why":"..."}],"watch":[{"text":"...","i"
   const fmt = (n: number | null) => (n === null ? '' : n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString('en-US'));
   const count = (n: number | null, word: string) => (n === null ? '' : `${fmt(n)} ${word}${n === 1 ? '' : 's'}`);
   const stats = (i: Item) => [count(i.views, 'view'), count(i.likes, 'like')].filter(Boolean).join(', ');
-  const link = (i: Item) => `[${short(i.text, 70).replace(/[[\]]/g, '') || 'post'}](${i.url})`;
+  const link = (i: Item) => `[${short(cleanModelText(i.text, ownHandle(i)), 70).replace(/[[\]]/g, '') || 'post'}](${i.url})`; // untrusted excerpt: no links in the link text
   const line = (i: Item, who: string) => `- **${i.competitor}**, ${who}: ${link(i)}` +
     [i.kind && i.kind !== 'other' ? i.kind : '', stats(i)].filter(Boolean).map((x) => ` · ${x}`).join('') + (i.why ? `. ${i.why}` : '');
   const capped = (list: Item[], render: (i: Item) => string) =>
     [...list.slice(0, PER_SECTION).map(render), ...(list.length > PER_SECTION ? [`- and ${list.length - PER_SECTION} more`] : [])];
   const refs = (ix: unknown) => (Array.isArray(ix) ? ix : []).map((n) => items[Number(n)]).filter(Boolean).slice(0, 3)
     .map((i: Item) => `[${i.source === 'creator' ? i.account : i.competitor} on ${PLATFORM_NAME[i.platform]}](${i.url})`).join(', ');
+  // Model text: links and mentions stripped, except the handles of the posts it cites; the links are the cited source posts.
+  const cited = (ix: unknown) => (Array.isArray(ix) ? ix : []).map((n) => items[Number(n)]).filter(Boolean).flatMap((i: Item) => ownHandle(i));
   const judgement = (list: unknown, cap: number) => (Array.isArray(list) ? list : []).slice(0, cap)
-    .filter((w: any) => w?.text).map((w: any) => `- ${short(w.text, 300)}${refs(w.i) ? ` (${refs(w.i)})` : ''}`);
+    .map((w: any) => ({ text: short(cleanModelText(w?.text, cited(w?.i)), 300), i: w?.i }))
+    .filter((w) => w.text).map((w) => `- ${w.text}${refs(w.i) ? ` (${refs(w.i)})` : ''}`);
 
   const out: string[] = [`**Competitor feed · ${TODAY}** (${all.length} new post${all.length === 1 ? '' : 's'} from the last ${WINDOW_HOURS} hours)`];
   const watch = judgement(judged?.watch, 4);

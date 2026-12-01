@@ -9,7 +9,7 @@ Hourly Automation (`code/automations/x-viral-signals.ts`). It finds posts on X a
 - **Brand accounts** (`BRAND_ACCOUNTS`): official product accounts whose launches you want to catch.
 - **Broad sweeps** (`BROAD_TERMS`): category posts over 2,000 likes in 6 hours, plus posts with launch wording ("introducing", "now available", "rolling out") over 500 likes.
 
-By default only English posts are kept. Adult content is dropped by a word filter and again by the model.
+By default only English posts are kept. Adult content is dropped by a word filter and again by the model. Posts without a readable date are skipped.
 
 ## How it decides
 
@@ -26,11 +26,13 @@ By default only English posts are kept. Adult content is dropped by a word filte
    - Every post: is it still up, and what is its like rate.
    - Posts from authors you do not watch also get the account's age, a check of who quoted it (accounts over 5K followers count as real amplification), the author's median views over their last 20 posts (this gives the "Nx usual" number), and a model read of the replies for template text, shill replies and people saying the content is false.
    - A hard sign, or two soft ones, blocks the card. One soft sign is shown on the card as a "Check:" line.
-6. **Dedupe and re-alert.** Posts are judged once and remembered for 5 days, and a topic gets one card per 24 hours. A post that was already sent is sent once more only if its views have grown 5x since then and it is still under 24 hours old (a "Still climbing" card).
+   - When the per-run cap of deep checks (`HEAT_MAX`) or the search budget (`MAX_SEARCHES`) is spent, the card says "Authenticity check skipped this run" instead of passing the post as clean.
+   - A blocked post does not put its topic on cooldown: the next post on the same topic is tried, up to 3 per topic per run.
+6. **Dedupe and re-alert.** A post is remembered for 5 days once it gets a card, is blocked, or is rejected (or handed to the play line's watch list). A launch candidate held back by the per-run or daily card cap is not marked; its verdict is kept for 24 hours and it is tried again next run while it is still fresh. A topic gets one card per 24 hours. A post that was already sent is sent once more only if its views have grown 5x since then and it is still under 24 hours old (a "Still climbing" card).
 
 ## What a message looks like
 
-One message per run, sent only when there is something new:
+One message per run with up to `MAX_CARDS_PER_RUN` (4) cards, sent only when there is something new. Each card has:
 
 - **Heading:** "New launch", "Taking off", "Still climbing" or "Play worth copying", then a one-line summary.
 - **Post line:** a link to the post, its age, views (with views per hour), likes, quotes, replies and bookmarks.
@@ -39,11 +41,13 @@ One message per run, sent only when there is something new:
 - **How we could recreate it:** play line only.
 - **How the team could respond:** one or two moves (quote, reply, or a post in the same format), each with a short draft.
 
+Everything the model writes (summary, why now, how, ideas, drafts, the disputed claim) passes `cleanModelText` before it is posted: URLs, bare domains and markdown links are removed (link text kept) and mentions lose their @, except the post author's own handle and, in drafts, your `OUR_URL`. The only links on a card are the post and the remakes, written by the code.
+
 If any source failed during the run, the message ends with a footnote that names it.
 
 ## Configuration
 
-Fill every `__PLACEHOLDER__` at the top: model, category, a one-line description of what your product really does today (drafts may claim nothing beyond it), your handle and URL, which plays count as relevant, the search queries and the account lists. Thresholds, daily caps (8 launch, 5 play), `MAX_CARDS_PER_RUN` (4) and `SHADOW` sit just below. Set `SHADOW.play = false` once the play line's run log looks right. Set `DRY_RUN = true` for a rehearsal that reads everything and writes nothing.
+Fill every `__PLACEHOLDER__` at the top: model, category, a one-line description of what your product really does today (drafts may claim nothing beyond it), your handle and URL, which plays count as relevant, the search queries and the account lists. Thresholds, daily caps (8 launch, 5 play), `MAX_CARDS_PER_RUN` (4) and `SHADOW` sit just below. Set `SHADOW.play = false` once the play line's run log looks right. The template ships with `DRY_RUN = true`, a rehearsal that reads everything and writes nothing; set it to `false` after the first reviewed run. A state read that fails stops the run, so a saved history is never overwritten by a fresh one.
 
 ## Cost per run
 

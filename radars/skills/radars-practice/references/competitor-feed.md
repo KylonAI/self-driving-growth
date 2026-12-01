@@ -24,8 +24,13 @@ All reads are public data through the Kylon data catalog, plus each YouTube chan
 5. One tool-free model call labels every post (launch, feature, pricing, partnership, hiring, event, creator, paid, other),
    writes a one-line "why it matters" from your side, and picks the "what to watch" and "what we could borrow" lines.
    The model refers to posts by number only; every link in the message is the post's own URL, written by the code.
+   Every line the model writes ("why it matters", "what to watch", "what we could borrow") passes `cleanModelText`
+   first, which removes URLs, bare domains, email addresses and markdown links (keeping the text) and
+   drops the @ from mentions, except the handles of the posts it refers to. Post excerpts used as link text are
+   cleaned the same way, so a link planted in a post or in the model's answer never reaches the message.
 
-Nothing new: nothing is posted and state is left as it was.
+Nothing new: nothing is posted and state is left as it was. If the saved state cannot be read, the run fails instead
+of treating it as a first run, so the list of reported URLs is never overwritten.
 
 ## What the message looks like
 
@@ -35,8 +40,9 @@ One markdown message, five sections:
 - **By platform**: LinkedIn, TikTok, YouTube and X official and founder posts, one line each with label, numbers, why
   it matters and the link; "nothing new" for a quiet platform.
 - **Creators and UGC**: creator posts that name a competitor, with sponsor or discount-code mentions flagged.
-- **Ads and paid signals**: only when a source itself shows a paid signal (sponsor wording, partner tags, discount codes)
-  or the model reads a post as paid. Left out on days with none.
+- **Ads and paid signals**: only when a source itself shows a paid signal (sponsor wording, partner tags such as #ad or
+  #sponsored, "paid partnership", or a discount code: "code" followed by a capitalised code with a digit or at least
+  five capitals, such as SAVE20; "code with" does not count) or the model reads a post as paid. Left out on days with none.
 - **What we could borrow**: 1 or 2 concrete things your team could try, each tied to a specific post.
 
 A closing gaps line names any source that failed and how many lower-reach posts were left out.
@@ -50,8 +56,8 @@ A closing gaps line names any source that failed and how many lower-reach posts 
 - `__OUR_PRODUCT__`: one line on what you sell, so "why it matters" is written from your side.
 - `__MODEL__` (shared helper block): a current Claude Sonnet works well; the call is long but tool-free.
 - Defaults at the top of the file: window (48 hours), reach bars, caps per run, lines per section.
-- Schedule: once a day, for example 09:00 in your team's time zone. Set `DRY_RUN = true` for a first run: it reads
-  everything and prints the digest instead of posting.
+- Schedule: once a day, for example 09:00 in your team's time zone. The template ships with `DRY_RUN = true`: it reads
+  everything and prints the digest instead of posting. Set it to `false` after the first reviewed run.
 
 ## Cost notes
 

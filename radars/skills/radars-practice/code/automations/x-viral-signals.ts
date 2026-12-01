@@ -1,13 +1,15 @@
-// ===== Shared helpers: identical in every radar template in this folder, and the same block the marketing packs in
-// KylonAI/self-driving-business use (seo-geo-audit, social-media-intelligence, competitor-radar). Fill every
-// __PLACEHOLDER__ before saving. No credential is ever pasted into the code: public data and model calls go through
-// the Kylon proxy with the Automation's own identity.
+// ===== Shared helpers: identical in every radar template in this folder, and based on the shared helper block of the
+// marketing packs in KylonAI/self-driving-business (seo-geo-audit, social-media-intelligence, competitor-radar). Fill
+// every __PLACEHOLDER__ before saving. No credential is ever pasted into the code: model calls and data catalog reads go
+// through the Kylon proxy with the Automation's own identity, and some templates also fetch public feeds and public APIs
+// directly (no key, no log-in).
 import { ctx, proxy, state, sendMessage } from '@kylon/workflow-sdk';
 
 const MODEL = '__MODEL__'; // a Claude model for the written summary, for example a current Sonnet
-// Rehearsal switch: true reads everything (public data, the models, last run's state) and writes nothing: no message is
-// posted and no state is saved. Each skipped write is logged instead.
-const DRY_RUN = false;
+// Rehearsal switch. It ships ON: true reads everything (public data, the models, last run's state) and writes nothing:
+// no message is posted and no state is saved. Each skipped write is logged instead. Switch it to false after the first
+// run's log has been reviewed, or the Automation never posts.
+const DRY_RUN = true;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const NOW = new Date(ctx.now());
@@ -66,9 +68,47 @@ async function modelJson(system: string, input: unknown, maxTokens = 1500): Prom
   try { return a >= 0 && z > a ? JSON.parse(text.slice(a, z + 1)) : null; } catch { return null; }
 }
 
-/** Last run's saved state, or null on the first run. */
+// File names that look like domains and stay (skill.md, Node.js). Extensions that are also live domain endings (.sh, .zip) do not.
+const FILE_EXT = new Set(['md', 'mdx', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'ipynb', 'rb', 'java', 'kt', 'swift', 'cpp', 'hpp', 'php', 'json', 'yaml', 'yml', 'toml', 'txt', 'csv', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'mp4', 'html', 'css', 'lock', 'gguf', 'safetensors', 'onnx']);
+/** The model reads untrusted public text, and what it writes is posted, so every model-written string goes through this
+ *  before it is posted: links in a message come only from code (source URLs). Removes URLs, bare domains, email
+ *  addresses and markdown links (the link text stays), drops the @ of every mention (the name stays, nobody is tagged),
+ *  and collapses whitespace. `allow` keeps exact handles ('@name' or 'name') and domains or URLs ('example.com'). */
+function cleanModelText(text: unknown, allow: string[] = []): string {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const kept: string[] = [];
+  const keep = (m: string) => `\u0000${kept.push(m) - 1}\u0000`;
+  let s = String(text ?? '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1') // markdown link or image: keep the text
+    .replace(/<(?:https?|ftp):\/\/[^>]*>/gi, '') // autolink
+    .replace(/[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi, ''); // email address
+  for (const a of allow.map((x) => String(x ?? '').trim()).filter(Boolean)) {
+    if (a.includes('.')) { // a domain or URL: the same host, any scheme or path
+      const host = a.replace(/^[a-z]+:\/\//i, '').replace(/^www\./i, '').replace(/\/.*$/, '');
+      s = s.replace(new RegExp(`(?<![\\w.@/-])(?:https?:\\/\\/)?(?:www\\.)?${esc(host)}(?![\\w-]|\\.[a-z0-9])(?:\\/[^\\s<>()\\[\\]]*)?`, 'gi'), keep);
+    } else s = s.replace(new RegExp(`(?<![\\w@])@${esc(a.replace(/^@/, ''))}(?!\\w)`, 'gi'), keep);
+  }
+  s = s
+    .replace(/\b(?:https?|ftp):\/\/[^\s<>()[\]]*|\bwww\.[^\s<>()[\]]*/gi, '') // URL
+    .replace(/(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})(?![\w-])(?:\/[^\s<>()[\]]*)?/gi, (m, tld: string) =>
+      (FILE_EXT.has(tld.toLowerCase()) && !m.includes('/') ? m : '')) // bare domain, not a file name like skill.md
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b(?:[:/][^\s<>()[\]]*)?/g, '') // IP address
+    .replace(/(?<![\w@])@(\w{1,30})/g, '$1') // mention: drop the @
+    .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => kept[Number(i)])
+    .replace(/\(\s*\)|\[\s*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;:!?)])/g, '$1');
+  return s.trim();
+}
+
+/** Last run's saved state, or null on the first run (the read succeeded and found nothing). A failed read throws, so
+ *  the run fails visibly instead of starting from scratch and overwriting the saved state. */
 async function lastState(): Promise<any | null> {
-  try { const g = await state.get({ view: 'latest' }); return g?.found ? g.state : null; } catch (e) { console.error('state read', String(e).slice(0, 200)); return null; }
+  let g: { found?: boolean; state?: any } | null | undefined;
+  try { g = await state.get({ view: 'latest' }); } catch (e) { throw new Error(`state read failed, run stopped so the saved state is kept: ${String((e as any)?.message ?? e).slice(0, 200)}`); }
+  if (g?.found === false) return null;
+  if (g?.found === true && g.state !== null && g.state !== undefined) return g.state;
+  throw new Error('state read gave no usable answer, run stopped so the saved state is kept');
 }
 /** Save this run's state; a dry run never saves. */
 async function saveState(value: Record<string, unknown>) {
@@ -88,7 +128,8 @@ async function post(text: string) {
 // ===== x-viral-signals: posts on X about your category that are starting to spread among early adopters =====
 // Runs hourly. Reads public X data through the data catalog, scores each post against its author's own normal
 // (velocity versus baseline, early quotes by accounts you watch, reach beyond the author's followers) and posts a short
-// card per signal with the numbers and one or two concrete ways the team could respond.
+// message per run with up to MAX_CARDS_PER_RUN cards, one per signal, each with the numbers and one or two concrete ways
+// the team could respond. Everything the model writes goes through cleanModelText before it is posted.
 // Two lines:
 //   Launch line: launches and posts that are clearly taking off. Posted to the Room.
 //   Play line: formats worth copying (a prompt, a skill, a workflow, a repo) that other people start to remake.
@@ -153,7 +194,8 @@ const NSFW = /nsfw|\br18\b|hentai|nude|onlyfans|undress/i;
 type Post = { id: string; handle: string; followers: number | null; text: string; lang: string; created: number; views: number; likes: number;
   bookmarks: number; quotes: number; replies: number; reposts: number; sensitive: boolean; quotedId?: string; quotedHandle?: string; quotedText?: string; quotedViews?: number; quotedCreated?: number };
 const first = (...vs: unknown[]) => { for (const v of vs) { const x = num(v); if (x !== null) return x; } return 0; };
-const toMs = (v: unknown) => { const x = num(v); if (x !== null) return x < 1e12 ? x * 1000 : x; const d = Date.parse(String(v ?? '')); return Number.isFinite(d) ? d : now; };
+/** A post's time in ms, or null when the date is missing or unreadable (such posts are skipped, never treated as new). */
+const toMs = (v: unknown): number | null => { const x = num(v); if (x !== null) return x > 0 ? (x < 1e12 ? x * 1000 : x) : null; const d = Date.parse(String(v ?? '')); return Number.isFinite(d) ? d : null; };
 function timeline(o: any, depth = 0): any[] {
   if (!o || typeof o !== 'object' || depth > 6) return [];
   if (Array.isArray(o)) return o;
@@ -169,12 +211,15 @@ function toPost(x: any): Post | null {
   const q = x.quoted ?? x.quoted_tweet ?? x.quotedTweet ?? x.quoted_post;
   const qid = q?.id ?? q?.tweet_id ?? q?.rest_id;
   const f = num(x.authorFollowers ?? x.author?.followers ?? x.user_info?.followers_count);
+  const created = toMs(x.createdUtc ?? x.created_at ?? x.createdAt);
+  if (created === null) return null; // no readable date: skipped
+  const qCreated = qid ? toMs(q.createdUtc ?? q.created_at ?? q.createdAt) : null;
   return { id: String(id), handle: uname(x) || 'i', followers: f, text: String(x.text ?? x.full_text ?? ''), lang: String(x.lang ?? ''),
-    created: toMs(x.createdUtc ?? x.created_at ?? x.createdAt), views: first(x.viewCount, x.views), likes: first(x.likeCount, x.favorites, x.likes),
+    created, views: first(x.viewCount, x.views), likes: first(x.likeCount, x.favorites, x.likes),
     bookmarks: first(x.bookmarkCount, x.bookmarks), quotes: first(x.quoteCount, x.quotes), replies: first(x.replyCount, x.replies),
     reposts: first(x.retweetCount, x.retweets), sensitive: !!(x.sensitive || x.is_sensitive),
     ...(qid ? { quotedId: String(qid), quotedHandle: uname(q), quotedText: String(q.text ?? q.full_text ?? ''), quotedViews: first(q.viewCount, q.views),
-      quotedCreated: toMs(q.createdUtc ?? q.created_at ?? q.createdAt) } : {}) };
+      ...(qCreated !== null ? { quotedCreated: qCreated } : {}) } : {}) };
 }
 const errors: string[] = []; // what failed, named in the output
 const failed = new Set<string>(); // which sources failed
@@ -196,11 +241,11 @@ async function fx(path: string): Promise<{ status: number; body: any } | null> {
 
 // ---------- State ----------
 const S: any = (await lastState()) ?? {};
-for (const k of ['seen', 'rec', 'base', 'quotes', 'plays', 'topics', 'alerts', 'heat', 'prof', 'daily']) S[k] ||= {};
+for (const k of ['seen', 'rec', 'base', 'quotes', 'plays', 'topics', 'alerts', 'heat', 'prof', 'daily', 'verdicts']) S[k] ||= {};
 function prune(o: Record<string, any>, maxH: number, ts: (v: any, k: string) => number) { for (const [k, v] of Object.entries(o)) if (now - ts(v, k) > maxH * H) delete o[k]; }
 prune(S.seen, 120, (v) => v); prune(S.rec, 72, (v) => v); prune(S.quotes, 72, (v) => v.first); prune(S.plays, 72, (v) => v.firstSeen);
 prune(S.topics, TOPIC_COOLDOWN_H, (v) => v); prune(S.alerts, 72, (v) => v.ts); prune(S.heat, 24, (v) => v.ts); prune(S.prof, 168, (v) => v.ts);
-prune(S.daily, 240, (_v, k) => Date.parse(k));
+prune(S.daily, 240, (_v, k) => Date.parse(k)); prune(S.verdicts, FRESH_H, (v) => v.ts);
 const day = (S.daily[TODAY] ||= { launch: 0, play: 0, shadow: 0 });
 
 // ---------- 1. Sweep ----------
@@ -242,7 +287,8 @@ for (const p of all.values()) {
   if (tracked) {
     // Early quotes: watched accounts quoting someone else's post.
     if (WATCHED.has(h) && p.quotedId && !WATCHED.has(lc(p.quotedHandle || ''))) {
-      const c = (S.quotes[p.quotedId] ||= { first: now, by: [] as string[], handle: p.quotedHandle || '', text: (p.quotedText || '').slice(0, 500), created: p.quotedCreated || now, views: 0 });
+      const c = (S.quotes[p.quotedId] ||= { first: now, by: [] as string[], handle: p.quotedHandle || '', text: (p.quotedText || '').slice(0, 500), created: p.quotedCreated ?? null, views: 0 });
+      if (!c.created && p.quotedCreated) c.created = p.quotedCreated;
       if (!c.by.includes(p.handle)) c.by.push(p.handle);
       c.views = Math.max(c.views, p.quotedViews || 0);
     }
@@ -272,8 +318,9 @@ for (const p of all.values()) {
 }
 // Posts quoted by several watched accounts soon after the first quote.
 for (const [qid, c] of Object.entries<any>(S.quotes)) {
-  if (c.by.length < QUOTED_BY_WATCHED || now - c.first > 6 * H || S.seen[qid] || ageH(c.created) > FRESH_H) continue;
-  const p: Post = all.get(qid) ?? { id: qid, handle: c.handle || 'i', followers: null, text: c.text, lang: 'en', created: c.created, views: c.views, likes: 0,
+  const created: number | null = all.get(qid)?.created ?? c.created ?? null; // no readable date for the quoted post: skipped
+  if (c.by.length < QUOTED_BY_WATCHED || now - c.first > 6 * H || S.seen[qid] || created === null || ageH(created) > FRESH_H) continue;
+  const p: Post = all.get(qid) ?? { id: qid, handle: c.handle || 'i', followers: null, text: c.text, lang: 'en', created, views: c.views, likes: 0,
     bookmarks: 0, quotes: 0, replies: 0, reposts: 0, sensitive: false };
   const sig = `Quoted by ${c.by.length} watched accounts within ${Math.max(1, Math.round((now - c.first) / H))}h: ${c.by.slice(0, 5).map((h: string) => '@' + h).join(', ')}`;
   const ex = cands.find((x) => x.p.id === qid);
@@ -303,23 +350,38 @@ Return {"items": [...]} with one object per post:
 type Judged = { ai_related: boolean; lane: string; tryable: boolean; summary: string; topic_key: string; packaged: boolean; pack_evidence: string;
   search_terms: string[]; hype_repost: boolean; roundup: boolean; reject: string };
 const judged = new Map<string, Judged>();
-const toJudge = cands.sort((a, b) => Number(b.wide) - Number(a.wide) || Number(b.spread) - Number(a.spread) || b.p.views - a.p.views).slice(0, MAX_CLASSIFY);
+// A launch pick held back by a cap keeps its verdict for a day, so it is tried again next run without a second model call.
+const ranked = cands.sort((a, b) => Number(b.wide) - Number(a.wide) || Number(b.spread) - Number(a.spread) || b.p.views - a.p.views);
+for (const c of ranked) if (S.verdicts[c.p.id]) judged.set(c.p.id, S.verdicts[c.p.id]);
+const toJudge = ranked.filter((c) => !judged.has(c.p.id)).slice(0, MAX_CLASSIFY);
 for (let i = 0; i < toJudge.length; i += 10) {
   const batch = toJudge.slice(i, i + 10);
   const out = await modelJson(CLASSIFY, { posts: batch.map((c) => ({ id: c.p.id, author: '@' + c.p.handle, followers: c.p.followers, text: c.p.text.slice(0, 700), quoted: c.p.quotedText?.slice(0, 300) })) }, 4000);
   if (!Array.isArray(out?.items)) { fail('model', `judge batch ${i / 10 + 1} failed, ${batch.length} posts retried next run`); continue; }
-  for (const o of out.items) if (o?.id) judged.set(String(o.id), { ...o, topic_key: lc(String(o.topic_key || o.id)), summary: clean(o.summary), search_terms: (o.search_terms || []).map(String).slice(0, 3) });
+  for (const o of out.items) {
+    if (!o?.id) continue;
+    const author = batch.find((c) => c.p.id === String(o.id))?.p.handle;
+    judged.set(String(o.id), { ...o, topic_key: lc(String(o.topic_key || o.id)), summary: cleanModelText(clean(o.summary), author ? ['@' + author] : []),
+      search_terms: (o.search_terms || []).map(String).slice(0, 3) });
+  }
 }
+// A post is marked seen only when it is rejected here, queued on the play line, or (below) carded or blocked. A launch
+// pick that a cap holds back stays unseen and is tried again next run while it is fresh.
 const launchPicks: { c: Cand; j: Judged }[] = [];
-for (const c of toJudge) {
+for (const c of ranked) {
   const j = judged.get(c.p.id);
   if (!j) continue; // not judged: try again next run
-  S.seen[c.p.id] = now;
+  if (c.line === 'launch' && !j.reject && j.ai_related && !j.hype_repost && j.lane !== 'none' && j.tryable && (j.lane === 'launch' || c.wide)) {
+    S.verdicts[c.p.id] = { ...j, ts: S.verdicts[c.p.id]?.ts ?? now };
+    launchPicks.push({ c, j });
+    continue;
+  }
+  S.seen[c.p.id] = now; // rejected, or handed to the play line's watch list below
+  delete S.verdicts[c.p.id];
   if (j.reject || !j.ai_related || j.hype_repost || j.lane === 'none') continue;
-  if (c.line === 'launch' && j.tryable && (j.lane === 'launch' || c.wide)) { launchPicks.push({ c, j }); continue; }
   if (j.lane === 'play' && !j.roundup && !S.plays[c.p.id])
     S.plays[c.p.id] = { id: c.p.id, handle: c.p.handle, followers: c.p.followers, text: c.p.text.slice(0, 600), created: c.p.created, firstSeen: now, summary: j.summary,
-      terms: j.search_terms, packaged: !!j.packaged, pack: clean(j.pack_evidence), signals: c.signals, spread: c.spread, remakers: {}, lastRemake: 0, status: 'watch',
+      terms: j.search_terms, packaged: !!j.packaged, pack: cleanModelText(clean(j.pack_evidence), ['@' + c.p.handle]), signals: c.signals, spread: c.spread, remakers: {}, lastRemake: 0, status: 'watch',
       views: c.p.views, likes: c.p.likes, bookmarks: c.p.bookmarks, quotes: c.p.quotes, replies: c.p.replies };
 }
 // Refresh numbers for plays seen again this run.
@@ -370,6 +432,8 @@ async function heatCheck(p: { id: string; handle: string; views: number; likes: 
   if (light) return keepHeat(p.id, { verdict: soft.length ? 'doubt' : 'real', facts, warn: soft, ts: now });
   if (l >= 100 && b > 1.5 * l) soft.push(`Bookmarks ${fmt(b)} far above likes ${fmt(l)}`);
   if (t && l >= 200 && b === 0) soft.push(`${fmt(l)} likes but no bookmarks`);
+  // The deep check needs its searches; with the run's search budget spent it is reported as skipped, never as clean.
+  if (MAX_SEARCHES - searches < (shownQ > 0 ? 3 : 2)) return { verdict: 'doubt', facts, warn: [...soft, 'Authenticity check skipped this run (search budget spent)'], ts: now };
   const h = lc(p.handle);
   const [reps, qts, own] = await Promise.all([
     search(`conversation_id:${p.id}`, 'Latest', 'heat-replies', 20).catch(() => [] as any[]),
@@ -397,7 +461,7 @@ async function heatCheck(p: { id: string; handle: string; views: number; likes: 
   if (shownR >= 9 && reps.length < 20 && replies.length < shownR / 3) soft.push(`Shows ${shownR} replies, only ${replies.length} visible`);
   if (replies.length >= 5 && junk < 0.3) facts.push(`Replies look organic (${replies.length} read)`);
   const warn = [...hard, ...soft];
-  if (j?.disputed && (num(j.disputers) ?? 0) >= 2) warn.push(`${num(j.disputers)} replies say the content may be false: ${clean(j.disputed).slice(0, 120)}`);
+  if (j?.disputed && (num(j.disputers) ?? 0) >= 2) warn.push(`${num(j.disputers)} replies say the content may be false: ${short(cleanModelText(clean(j.disputed), ['@' + p.handle]), 120)}`);
   const verdict: Heat['verdict'] = hard.length || soft.length >= 2 ? 'fake' : warn.length ? 'doubt' : 'real';
   return keepHeat(p.id, { verdict, facts, warn, offTopic: j?.on_topic === false, ts: now });
 }
@@ -417,11 +481,13 @@ async function respond(kind: string, summary: string, p: { handle: string; text:
 function card(head: string, summary: string, p: { id: string; handle: string; created: number; views: number; likes: number; quotes: number; replies: number; bookmarks: number },
   signals: string[], heat: Heat | null, w: any, how?: string): string {
   const age = Math.max(1, ageH(p.created));
+  // Model text: no links or mentions except the post's author; drafts may also carry OUR_URL. Links come from the code.
+  const own = ['@' + p.handle], txt = (v: unknown, allow = own) => cleanModelText(clean(v), allow);
   const nums = [`${Math.round(age)}h old`, `${fmt(p.views)} views (${fmt(p.views / age)} per hour)`, `${fmt(p.likes)} likes`, p.quotes ? `${fmt(p.quotes)} quotes` : '', p.replies ? `${fmt(p.replies)} replies` : '', p.bookmarks ? `${fmt(p.bookmarks)} bookmarks` : ''].filter(Boolean);
   const why = [...signals, ...(heat?.facts || []), ...(heat?.warn || []).map((x) => `Check: ${x}`)].map((s) => `- ${clean(s)}`).join('\n');
-  const resp = (w?.responses || []).slice(0, 2).map((r: any, i: number) => `${i + 1}. **${clean(r.kind)}**: ${clean(r.idea)}\n   > ${clean(r.draft).replace(/\n+/g, ' ')}`).join('\n');
-  return [`**${head}: ${clean(summary)}**`, `[@${p.handle} on X](${xUrl(p.handle, p.id)}) · ${nums.join(' · ')}`, `**Why it is spreading**\n${why}`,
-    w?.why_now ? `**Why now**: ${clean(w.why_now)}` : '', how ? `**How we could recreate it**: ${clean(how)}` : '',
+  const resp = (Array.isArray(w?.responses) ? w.responses : []).slice(0, 2).map((r: any, i: number) => `${i + 1}. **${txt(r?.kind)}**: ${txt(r?.idea)}\n   > ${txt(r?.draft, [...own, OUR_URL])}`).join('\n');
+  return [`**${head}: ${txt(summary)}**`, `[@${p.handle} on X](${xUrl(p.handle, p.id)}) · ${nums.join(' · ')}`, `**Why it is spreading**\n${why}`,
+    w?.why_now ? `**Why now**: ${txt(w.why_now)}` : '', how ? `**How we could recreate it**: ${txt(how)}` : '',
     resp ? `**How the team could respond**\n${resp}` : '**How the team could respond**: quote it with a specific take while the window is open'].filter(Boolean).join('\n\n');
 }
 
@@ -429,10 +495,19 @@ function card(head: string, summary: string, p: { id: string; handle: string; cr
 const cards: string[] = [];
 const commits: (() => void)[] = []; // state changes applied only after the message is posted
 const stats = { posts: all.size, candidates: cands.length, judged: judged.size, launchReady: 0, playReady: 0, cards: 0, shadow: 0, blocked: 0, dropped: 0 };
-// Launch line: one per topic, biggest first.
-const byTopic = new Map<string, { c: Cand; j: Judged }>();
-for (const x of launchPicks) { if (S.topics[x.j.topic_key]) continue; const b = byTopic.get(x.j.topic_key); if (!b || x.c.p.views > b.c.p.views) byTopic.set(x.j.topic_key, x); }
-const launchQueue = [...byTopic.values()].sort((a, b) => b.c.p.views - a.c.p.views);
+const seenNow = (id: string) => { S.seen[id] = now; delete S.verdicts[id]; };
+// Launch line: one card per topic, biggest topic first. A topic already carded within the cooldown drops its posts. Inside
+// a topic the biggest post is tried first; a post blocked by the authenticity check is dropped without a cooldown and the
+// next post on the topic is tried (at most TOPIC_TRIES per run), so a fake post cannot silence a real launch.
+const TOPIC_TRIES = 3;
+const byTopic = new Map<string, { c: Cand; j: Judged }[]>();
+for (const x of launchPicks) {
+  if (S.topics[x.j.topic_key]) { seenNow(x.c.p.id); continue; }
+  const list = byTopic.get(x.j.topic_key) ?? [];
+  if (!list.some((y) => y.c.p.id === x.c.p.id)) list.push(x);
+  byTopic.set(x.j.topic_key, list);
+}
+const launchQueue = [...byTopic.values()].map((list) => list.sort((a, b) => b.c.p.views - a.c.p.views)).sort((a, b) => b[0].c.p.views - a[0].c.p.views);
 stats.launchReady = launchQueue.length + realerts.length;
 let launchSlots = Math.max(0, DAILY_CAP.launch - day.launch);
 for (const { p, a } of realerts) {
@@ -441,16 +516,23 @@ for (const { p, a } of realerts) {
   if (SHADOW.launch) { console.log('[shadow] launch line card:\n' + md); a.re = true; stats.shadow++; continue; }
   cards.push(md); launchSlots--; commits.push(() => { a.re = true; day.launch++; });
 }
-for (const { c, j } of launchQueue) {
-  if (cards.length >= MAX_CARDS_PER_RUN || launchSlots <= 0) break;
-  const tracked = WATCHED.has(lc(c.p.handle)) || BRANDS.has(lc(c.p.handle));
-  const heat = await heatCheck(c.p, tracked);
-  if (heat.verdict === 'fake' || (heat.offTopic && j.lane !== 'launch')) { stats.blocked++; S.topics[j.topic_key] = now; console.log(`blocked @${c.p.handle} ${c.p.id}: ${heat.warn.join('; ') || 'off topic'}`); continue; }
-  const w = await respond(j.lane === 'launch' ? 'new launch' : 'AI post taking off', j.summary, c.p, c.signals.join('; '), false);
-  const md = card(j.lane === 'launch' ? 'New launch' : 'Taking off', j.summary, c.p, c.signals, heat, w);
-  const mark = () => { S.topics[j.topic_key] = now; S.alerts[c.p.id] = { ts: now, views: c.p.views, summary: j.summary, re: false }; };
-  if (SHADOW.launch) { console.log('[shadow] launch line card:\n' + md); mark(); stats.shadow++; continue; }
-  cards.push(md); launchSlots--; commits.push(() => { mark(); day.launch++; });
+for (const topic of launchQueue) {
+  if (cards.length >= MAX_CARDS_PER_RUN || launchSlots <= 0) break; // over a cap: these posts stay unseen for next run
+  for (const { c, j } of topic.slice(0, TOPIC_TRIES)) {
+    const tracked = WATCHED.has(lc(c.p.handle)) || BRANDS.has(lc(c.p.handle));
+    const heat = await heatCheck(c.p, tracked);
+    if (heat.verdict === 'fake' || (heat.offTopic && j.lane !== 'launch')) {
+      stats.blocked++; seenNow(c.p.id); // blocked: this post is dropped, the topic stays open
+      console.log(`blocked @${c.p.handle} ${c.p.id}: ${heat.warn.join('; ') || 'off topic'}`);
+      continue;
+    }
+    const w = await respond(j.lane === 'launch' ? 'new launch' : 'AI post taking off', j.summary, c.p, c.signals.join('; '), false);
+    const md = card(j.lane === 'launch' ? 'New launch' : 'Taking off', j.summary, c.p, c.signals, heat, w);
+    const mark = () => { S.topics[j.topic_key] = now; S.alerts[c.p.id] = { ts: now, views: c.p.views, summary: j.summary, re: false }; seenNow(c.p.id); };
+    if (SHADOW.launch) { console.log('[shadow] launch line card:\n' + md); mark(); stats.shadow++; break; }
+    cards.push(md); launchSlots--; commits.push(() => { mark(); day.launch++; });
+    break;
+  }
 }
 // Play line: packaged or remade by several people, plus a sign it is spreading; fresh; relevant; heat checked.
 for (const pl of Object.values<any>(S.plays)) if (pl.status === 'watch' && ageH(pl.created) > FRESH_H) pl.status = 'late';

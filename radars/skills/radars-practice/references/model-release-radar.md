@@ -10,7 +10,7 @@ Template: `code/automations/model-release-radar.ts`. Schedule: every 30 minutes.
 
 ## How it decides
 
-1. Every source is read; items already seen are dropped. Items dated more than 7 days ago are recorded, never posted. The first run only records a baseline.
+1. Every source is read; items already seen are dropped. Items dated more than 7 days ago are recorded, never posted. The first run only records a baseline. Every item still listed is marked seen again on each run, so an item is forgotten only 45 days after its source stopped listing it. An undated item (a news page link, a model id in a list) can count as new only if its source was also read successfully in the last 45 days; a source added later, or one unreadable for longer, first records its undated items as a baseline. If the saved state cannot be read, the run fails instead of starting over.
 2. A model judges the new items in batches: is this a released new version, new family or new architecture from a watched lab? Teasers, rumours, leaks, "reportedly", showcase or demo posts, fine-tunes, quantised copies, checkpoint refreshes, product features and price changes are not releases.
 3. **One release is one event.** The judge gives every item an event key such as `northwind/atlas-3.5`; all sizes, variants and sources of one release share it, and known keys are reused. State keeps one entry per event.
 4. **First-party only opens an event**: the lab's own source about the lab's own model. Framework support, third-party API listings, papers and another lab's blog only add availability to an event that is already confirmed. A supporting-only event waits 72 hours for first-party evidence, then is dropped.
@@ -39,6 +39,7 @@ Event `northwind/atlas-3.5` | first seen 12-01 08:30 UTC
 - **Updates**: the helper posts new messages and cannot edit old ones, so updates arrive as one "Model release updates" message per run with one short line per event, naming the event and its key: a new status with its source, or the first time heat reaches High with the top post. Each event gets one opening message only.
 - Heat is refreshed hourly for the first 24 hours after opening, every 6 hours until day 7, then stops (at most 10 refreshes per run). Heat changes stay in state; only the first jump to High is posted.
 - Sources that failed are named in a footer line of any message posted that run, and always in the run log. Nothing new means no message.
+- Links come only from the code: the judge's event name, key and summary and the titles of posts, articles and HN stories pass `cleanModelText`, which removes URLs, bare domains and markdown links (keeping the text) and drops the @ from mentions.
 
 ## Configuration
 
@@ -51,6 +52,7 @@ Event `northwind/atlas-3.5` | first seen 12-01 08:30 UTC
 | `WATCH_ARXIV` | include arXiv reports |
 | `FIRST_RUN_LOOKBACK_HOURS` | 0 records a baseline on the first run; a rehearsal can set 72 |
 | `HIGH`, `MEDIUM` | heat thresholds (High: an X post over 1,000 likes or HN over 300 points; Medium: X sample over 300 likes or HN over 50) |
+| `DRY_RUN` | ships `true` (reads everything, posts and saves nothing); set `false` after the first reviewed run |
 
 ## Cost per run
 

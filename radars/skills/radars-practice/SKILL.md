@@ -9,7 +9,7 @@ Each radar reads public data, keeps its own memory of what it already reported, 
 
 ## What to install
 
-The Automations in `code/automations/`, each saved as TypeScript with every `__PLACEHOLDER__` filled and `DRY_RUN = true` for the first run:
+The Automations in `code/automations/`, each saved as TypeScript with every `__PLACEHOLDER__` filled. They ship with `DRY_RUN = true` (reads everything, posts and saves nothing); it must be switched to `false` after the first reviewed run, or the Automation never posts:
 - `competitor-feed.ts`: daily competitor digest. See `references/competitor-feed.md`.
 - `x-viral-signals.ts`: hourly X signals worth reacting to. See `references/x-viral-signals.md`.
 - `model-release-radar.ts`: new model releases with first-party evidence, every 30 minutes. See `references/model-release-radar.md`.
@@ -27,11 +27,12 @@ Ask one thing at a time and build nothing until the team says yes:
 2. Competitors: name, website, LinkedIn company page, founders' LinkedIn profiles, official X, TikTok and YouTube accounts, and the product names creators would use.
 3. The category in plain words and the search phrases for X signals.
 4. The model labs worth watching and their official sources (blog, changelog, docs, official X account).
-Then save each Automation with `DRY_RUN = true`, run it once, show the log, switch `DRY_RUN` off and schedule it.
+Then save each Automation as shipped (`DRY_RUN = true`), run it once, show the log, switch `DRY_RUN` to `false` and schedule it.
 
 ## Rules the templates keep
 
-- Public data only, through the Kylon data catalog or public pages. No log-ins, no scraping behind a wall.
+- Public data only, through the Kylon data catalog or public feeds, pages and APIs fetched directly. No log-ins, no scraping behind a wall.
+- Links in a message come only from the code (source URLs). Every model-written line passes `cleanModelText`, which strips URLs, bare domains, markdown links (keeping the text) and @-mentions other than the post's own author.
 - Read only on every platform.
-- One message per new thing; repeats are remembered in state, and state is saved only after the message went out.
+- One message per new thing; repeats are remembered in state, and state is saved only after the message went out. A state read that fails stops the run instead of starting over.
 - A source that fails is named in the message (or the run log) instead of failing the whole run.
