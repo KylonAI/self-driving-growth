@@ -1,0 +1,30 @@
+# Self-driving growth
+
+Marketing and growth workflows that run by themselves, packaged so an agent can set them up for a team.
+
+This is the growth layer we run at [Kylon](https://kylon.io/?utm_source=github&utm_medium=referral&utm_campaign=self-driving-growth): planning and following up launches, finding and checking creators, watching competitors and trends, keeping search and AI answers healthy, sending conversions back to ad platforms, and reporting on all of it. Each folder is one module: the Skills an agent installs, Automation templates, prompts and a plain account of what has been tested. People stay in charge where it matters: agents draft and check, a person approves and sends.
+
+It is written for growth teams setting this up for themselves and for agencies who run it for clients. Nothing here holds real customer data, ids or keys; every company, account and address in the docs is made up.
+
+## Modules
+
+Modules arrive one pull request at a time. Each row links to its folder once it is merged.
+
+| Module | What it does | Folder |
+| --- | --- | --- |
+
+Related: [KylonAI/self-driving-business](https://github.com/KylonAI/self-driving-business) (use cases such as the competitor radar, the SEO and AI search audit and the per-client ads report) and [KylonAI/self-driving-crm](https://github.com/KylonAI/self-driving-crm) (the CRM, booking and form intake these modules can write into).
+
+## How to use a module
+
+1. Read the module's README first. It says what the module does, what it needs connected, and what has and has not been tested.
+2. Add the folders under its `skills/` as workspace skills in Kylon (or point your own agent, such as Claude Code or Codex, at them).
+3. In the Room where the work should happen, ask the agent to set it up with that skill. It asks for your accounts and rules one at a time and builds nothing until you approve.
+
+## Contributing
+
+Issues and pull requests are welcome. Keep demo data made up (`example.com` style addresses, invented companies and handles) and never commit customer data, keys or workspace ids.
+
+## License
+
+[MIT](LICENSE)
