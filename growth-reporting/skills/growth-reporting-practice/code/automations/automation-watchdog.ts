@@ -294,9 +294,16 @@ const seenFailed = new Set<string>(prev?.seenFailed ?? []);
 const alerted: Record<string, { at: number; reason: string }> = prev?.alerted ?? {}; // last alert per Automation
 const runReadFails: Record<string, number> = prev?.runReadFails ?? {}; // checks in a row its run list failed to read
 
+/** The error as compared between runs: ISO timestamps, UUIDs, hex runs of 8 or more and digit runs replaced, first 60
+ *  characters. "timeout at 12:01 (req 4f2a9c1e...)" and the same timeout a run later count as the same error. */
+const errKey = (reason: string | undefined) => String(reason ?? '').toLowerCase()
+  .replace(/\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:?\d{2})?/g, '<time>')
+  .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, '<uuid>')
+  .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b/g, '<hex>')
+  .replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 60);
 // Flap damping: a new failing or overdue alert for an Automation is held back (the incident is still tracked, quietly)
-// when the same error was alerted for it within COOLDOWN_HOURS. A different error is always alerted.
-const fresh = (id: string, reason: string) => { const a = alerted[id]; return !a || T_NOW - a.at >= COOLDOWN_HOURS * H || a.reason !== reason; };
+// when the same error (compared by errKey) was alerted for it within COOLDOWN_HOURS. A different error is alerted.
+const fresh = (id: string, reason: string) => { const a = alerted[id]; return !a || T_NOW - a.at >= COOLDOWN_HOURS * H || errKey(a.reason) !== errKey(reason); };
 const noteAlert = (id: string, reason: string) => { alerted[id] = { at: T_NOW, reason }; };
 
 // ---- Read the Rooms' Automations ----
@@ -430,7 +437,7 @@ for (const wf of Object.values(current)) {
           lines.push(`- ${label} failed at ${fmt(s.latest.at)}${streak > 1 ? ` (${streak} in a row)` : ''}: \`${reason}\` (${link})`);
         }
       } else console.log(`held back (same error within ${COOLDOWN_HOURS} h): ${wf.name}`);
-    } else if (was.failing.reason !== undefined && reason !== was.failing.reason) {
+    } else if (was.failing.reason !== undefined && errKey(reason) !== errKey(was.failing.reason) && fresh(wf.id, reason)) {
       cur.failing = { ...was.failing, alertedAt: T_NOW, reason, silent: false };
       noteAlert(wf.id, reason);
       lines.push(`- ${label} is still failing, now with a different error: \`${reason}\` (${link})`);
@@ -460,10 +467,13 @@ for (const wf of Object.values(current)) {
     }
   } else if (was.paused) recoveries.push(`Recovered: ${label} is switched on again.`);
 
-  // Overdue (a stopped schedule): switched on, scheduled, not already reported as failing, a start was due more than
+  // Overdue (a stopped schedule): switched on, scheduled, its latest run did not fail, a start was due more than
   // GRACE_MINUTES ago, and no run has started since. lastRunAt is stamped when a run starts, so any start clears it.
   const lastStart = ms(wf.lastRunAt);
-  const due = s.enabled && !cur.failing ? dueAt(wf, s.enabledSince) : null;
+  // A failing incident that is waiting for its second success does not switch this check off: only a latest run that
+  // failed does (that is reported as failing), so a job that fails, succeeds once and then stops is still caught.
+  const latestFailed = !!cur.failing && !(s.latest && SUCCESS.has(s.latest.outcome));
+  const due = s.enabled && !latestFailed ? dueAt(wf, s.enabledSince) : null;
   if (due && T_NOW - due.at > GRACE_MINUTES * MIN && !(lastStart >= due.at)) {
     const what = `${Number.isFinite(lastStart) ? `has not started a run since ${fmt(lastStart)}` : 'has never started a run'}: one was due at ${fmt(due.at)} (${due.how}), ${span(T_NOW - due.at)} ago.`;
     if (!was.overdue) {
@@ -472,7 +482,7 @@ for (const wf of Object.values(current)) {
       if (loud) { noteAlert(wf.id, 'overdue'); newProblems++; overdueLines.push(`- ${label} ${what}`); }
     } else if (remind(was.overdue)) { cur.overdue = { ...was.overdue, alertedAt: T_NOW, silent: false }; noteAlert(wf.id, 'overdue'); overdueLines.push(`- Still overdue: ${label} ${what}`); }
     else cur.overdue = was.overdue;
-  } else if (was.overdue && s.enabled && !cur.failing && !was.overdue.silent && Number.isFinite(lastStart) && lastStart >= was.overdue.since) {
+  } else if (was.overdue && s.enabled && !latestFailed && !was.overdue.silent && Number.isFinite(lastStart) && lastStart >= was.overdue.since) {
     recoveries.push(`Recovered: ${label} started a run again at ${fmt(lastStart)}.`);
   }
   if (Object.keys(cur).length) nextOpen[wf.id] = cur;

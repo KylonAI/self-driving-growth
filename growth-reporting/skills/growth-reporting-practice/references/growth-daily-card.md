@@ -22,6 +22,8 @@ Each person gets one first-touch channel from the initial properties PostHog kee
 
 Facebook adds `fbclid` to unpaid links too; drop it from `CLICK_IDS` if that matters for you.
 
+The weekly brief classifies differently: by each person's first page view of the week, not first touch. A person who first came from an ad and returns directly is Paid here and Direct in the brief, so channel numbers (Paid and Direct especially) will not reconcile between the two.
+
 ## How it decides what moved
 
 A number moved when it is at least 3 off its 7-day average and at least 25% off (revenue uses the share alone). For each total that moved, code finds the channel that carried most of the change, its share of the net change, and whether signups moved the same way, the other way, or stayed within the same thresholds (steady). The share is capped at 100%: when other channels moved the other way, the top channel alone can move more than the total, and the card says so instead of showing a share above 100%. When the signup total is steady, single channels that moved are checked too (one up, another down).

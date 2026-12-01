@@ -419,7 +419,7 @@ async function main() {
 
   if (has(S)) {
     const others = metrics.filter((m) => m.key !== S && has(m.key));
-    lines.push('', `**By channel** (${S} last week; week before / 4-week avg${others.length ? `; ${others.map((m) => m.label.toLowerCase()).join(', ')} last week` : ''})`);
+    lines.push('', `**By channel**, by first page view of the week, not first touch like the daily card (${S} last week; week before / 4-week avg${others.length ? `; ${others.map((m) => m.label.toLowerCase()).join(', ')} last week` : ''})`);
     for (const ch of CHANNELS) {
       const c = cmp(S, `ch:${ch}`);
       if (!c.last && !c.before && !c.avg4) continue;
