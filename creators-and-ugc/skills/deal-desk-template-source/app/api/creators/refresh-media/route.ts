@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * Look channels up on YouTube and store avatar plus the latest three long videos.
+ * Look channels up on YouTube and store avatar plus the latest six long videos.
  * Body: { ids?: string[], only_missing?: boolean, limit?: number }.
  * Call again while `remaining` is above zero.
  */

@@ -1,4 +1,5 @@
 import "server-only";
+import { deskToday } from "@/lib/creators/server";
 
 import { executeQuery, queryRows, type DbParam, type DbRow } from "@/lib/db";
 import {
@@ -38,7 +39,7 @@ function toResponse(row: DbRow): ActivityRecordResponse {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return deskToday();
 }
 
 function readKind(value: unknown): ActivityKind {

@@ -43,7 +43,7 @@ Prompts: a weekly changelog entry from releases, and a pricing article drafted f
 | `launch-reminders.ts` | Dry run on a real launch calendar | Found 8 launches over 4 days, message printed, nothing posted |
 | `weekly-series-reminder.ts` | Dry run on a real calendar with two series | Found this week's and last week's records for both, created nothing, same picks as the live reminder that week |
 | `x-post-follow-up.ts` | Dry run on a real post from 14 hours earlier, with the account's real key | Found the post from its link, found the reply already sent and did not reply again, wrote nothing |
-| CTA reply text | Unit checks of the reply builder | 9 of 9: tags only your domains, keeps tags a person set, falls back to the landing page, 280-character limit with links counted as 23 |
+| CTA reply text | Throwaway unit checks of the reply builder during packaging (not shipped in the repo) | 9 of 9: tags only your domains, keeps tags a person set, falls back to the landing page, 280-character limit with links counted as 23 |
 | `launch-numbers.ts` | Dry run on a real calendar with a real X key and real analytics | Read 2 posted launches, prepared row and launch updates and 2 checkpoint cards, wrote nothing |
 | Not tested | A live CTA reply from this template (the dry run stops before posting); the weekly series creating a record (it found existing ones); LinkedIn, YouTube and newsletter launches have no follow-up or numbers Automation here; the two prompts have not been run from this package | |
 

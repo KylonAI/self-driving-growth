@@ -181,9 +181,19 @@ async function bodyOf(id: string): Promise<string> {
 }
 
 const S = await lastState();
+if (!DRY_RUN && S.lease_until && S.lease_until > Date.now()) { console.log('another run is still working; exit'); process.exit(0); }
 const done: string[] = S.done ?? [];
 const seen = new Set(done);
 const tries: Record<string, number> = S.tries ?? {};
+const threaded: string[] = S.threaded ?? []; // messages whose thread line is already posted
+const save = (extra: Record<string, unknown> = {}) => saveState({ done: done.slice(-1000), tries, threaded: threaded.slice(-1000), ...extra });
+await save({ lease_until: Date.now() + 25 * 60_000 }); // runs every 30 minutes; a second run waits for this one
+const marker = (id: string) => `[mail ${id}]`;
+/** Was this message already logged on the desk (a crash between the write and the state save)? */
+async function alreadyLogged(creatorId: string, id: string): Promise<boolean> {
+  const b = await desk('GET', '/api/activities', undefined, { creator_id: creatorId });
+  return (b?.records ?? []).some((r: any) => String((r.data ?? r).summary ?? '').includes(marker(id)));
+}
 const byEmail = new Map<string, any>();
 for (const c of await creators()) if (c.email) byEmail.set(String(c.email).toLowerCase(), c);
 
@@ -217,20 +227,35 @@ for (const m of inbox.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.inte
       ? (cur === 'USD' ? read.amount : USD_PER[cur] ? Math.round(read.amount * USD_PER[cur]) : null)
       : null;
     const summary = String(read.summary ?? '').slice(0, 500) + (read.kind === 'quote' && usd == null && read.amount ? ` (quoted ${read.amount} ${cur}; no USD rate set)` : '');
-    await desk('POST', '/api/activities', { data: { creator_id: creator.id, kind: usd != null ? 'quote' : 'email_received', happened_on: day, summary, amount_usd: usd } });
-    const root = await postInCreatorThread(creator.id, `${day}: ${creator.name} replied to ${MAILBOX}. ${summary}${usd != null ? ` Quote ${money(usd)}.` : ''} Waiting for the owner to set the status under Today.`);
+    // Step 1: the desk activity, once. The message id rides in the summary, so a rerun after a crash finds it.
+    if (!(await alreadyLogged(creator.id, id))) {
+      await desk('POST', '/api/activities', { data: { creator_id: creator.id, kind: usd != null ? 'quote' : 'email_received', happened_on: day, summary: `${summary} ${marker(id)}`, amount_usd: usd } });
+      counts.logged++; if (usd != null) counts.quotes++;
+    }
+    // Step 2: one line in the creator's thread, once.
+    let root: string | null = null;
+    if (!threaded.includes(id)) {
+      root = await postInCreatorThread(creator.id, `${day}: ${creator.name} replied to ${MAILBOX}. ${summary}${usd != null ? ` Quote ${money(usd)}.` : ''} Waiting for the owner to set the status under Today.`);
+      threaded.push(id);
+      await save({ lease_until: Date.now() + 25 * 60_000 });
+    }
+    // Step 3: last contact, quote and thread link on the creator (repeating it is harmless).
     const patch: Record<string, unknown> = { last_contacted: day };
     if (usd != null) patch.quote_usd = usd;
     if (!creator.thread_url && root) patch.thread_url = `/workspaces/${WS}/rooms/${ROOM}/threads/${root}`;
     await desk('PATCH', `/api/creators/${creator.id}`, { data: patch });
-    counts.logged++; if (usd != null) counts.quotes++;
-    done.push(id); seen.add(id); // only after every write for this message succeeded
+    done.push(id); seen.add(id); // only after every step for this message succeeded
+    await save({ lease_until: Date.now() + 25 * 60_000 });
   } catch (e) {
     counts.failed++;
     tries[id] = (tries[id] ?? 0) + 1;
     console.error(`message from ${from}: ${String((e as Error).message).slice(0, 200)}`);
-    if (tries[id] >= 3) { done.push(id); seen.add(id); await post(`A reply from ${creator.name} (${from}, ${day}) could not be logged after 3 tries. Please log it by hand on the desk.`); }
+    if (tries[id] >= 3) {
+      done.push(id); seen.add(id);
+      await save({ lease_until: Date.now() + 25 * 60_000 });
+      await post(`A reply from ${creator.name} (${from}, ${day}) could not be fully logged after 3 tries. Please check the desk and the creator's thread.`).catch((err) => console.error(String(err)));
+    } else await save({ lease_until: Date.now() + 25 * 60_000 });
   }
 }
-await saveState({ done: done.slice(-1000), tries });
+await save({ lease_until: 0 });
 console.log(JSON.stringify(counts));

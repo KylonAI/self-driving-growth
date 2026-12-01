@@ -14,4 +14,4 @@ The email:
 - Ask in bold for their rate and availability for one dedicated video; offer a short call with a booking link on words.
 - No price, no emojis, no dashes between clauses, no arrows; links only on words. Standard signature.
 
-After it is sent, record `email_sent` on the desk with the date (stage `sent`, round 1).
+After it is sent, record `email_sent` on the desk with the date; the desk moves the creator to `sent`. Do not touch `round_no` (it counts counter-offers).

@@ -17,7 +17,7 @@ Also before any outreach: audience language and region match the campaign; no di
 ## Where to look (one candidate list, then the gates)
 
 - **Competitors' sponsored videos:** channels a competitor or adjacent tool already paid. They take money and their audience buys software.
-- **Fields:** a short list of fields that match your buyers (for example: owners running a business with AI, office automation, finance tools, marketing and ads, e-commerce, small business tools, productivity and SaaS reviews). Search each field's tool names and jobs, not generic words.
+- **Fields:** the desk's categories: AI automation, AI tool reviews, Productivity, Sales and marketing, Business and founders, E-commerce, Development (edit `CATEGORIES` in `lib/creators/logic.ts` to change them). Search each field's tool names and jobs, not generic words, and file every creator under one of these categories so the desk's filters find them.
 - **Lookalikes:** "similar channels" of creators who already worked well.
 - **Communities:** creators who run a paid community or course for operators.
 - **Business podcasts** with video on YouTube.

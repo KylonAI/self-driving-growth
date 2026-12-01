@@ -1,6 +1,6 @@
 # UGC weekly report
 
-Every Monday, for user-generated content (short videos from paid UGC creators posted on Instagram, TikTok or YouTube Shorts).
+Every Monday, for user-generated content (short videos from paid UGC creators posted on Instagram, TikTok or YouTube Shorts). The deal desk does not hold UGC posts: point this at where you track them (a sheet, a UGC App, the platforms' own accounts) and your analytics for signups.
 
 1. For last week (Monday to Sunday in the team's time zone), per creator and per post: plays, likes, comments, shares, saves; ad spend if the post was boosted; signups through each creator's tracked link.
 2. Root message: one sentence with total plays, total signups and total ad spend, and the change from the week before.

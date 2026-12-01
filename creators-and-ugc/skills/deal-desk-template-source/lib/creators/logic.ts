@@ -205,9 +205,9 @@ export function derive(creator: Creator, today: string = todayIso()): Derived {
       }
       break;
     case "sent":
-      suggestion = "Follow up once if no reply";
-      why = "5 business days after the first email";
-      gap = 7;
+      suggestion = "Follow up if no reply";
+      why = "Second email on day 3, last nudge on day 7";
+      gap = 3;
       break;
     case "replied":
       suggestion = "Ask for a quote";

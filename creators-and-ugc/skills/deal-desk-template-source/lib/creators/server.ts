@@ -63,9 +63,14 @@ const ALLOWED: Record<string, readonly string[]> = {
   outreach_call: ["pending", "send", "skip"],
 };
 
-/** Today's date in Singapore, where the desk is run. */
-export function todaySgt(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Singapore" }).format(new Date());
+/** Today's date in the desk's time zone (DESK_TIMEZONE, an IANA name such as America/New_York; UTC if unset). */
+export function deskToday(): string {
+  const zone = process.env.DESK_TIMEZONE || "UTC";
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
 }
 
 function selectExpr(column: string, kind: ColumnKind) {
@@ -193,7 +198,7 @@ export async function updateCreator(
 
   const has = (column: string) => entries.some(([name]) => name === column);
   const valueOf = (column: string) => entries.find(([name]) => name === column)?.[1];
-  const today = todaySgt();
+  const today = deskToday();
 
   if (options.detectReply && !has("reply_pending")) {
     const before = (

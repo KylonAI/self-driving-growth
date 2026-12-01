@@ -89,7 +89,7 @@ export function useCreators() {
   return { rows, isLoading: query.isLoading, isError: query.isError, error: query.error };
 }
 
-/** Ask the App to read this channel on YouTube again: avatar and the latest three long videos. */
+/** Ask the App to read this channel on YouTube again: avatar and the latest six long videos. */
 export function useRefreshMedia() {
   const queryClient = useQueryClient();
   return useMutation({

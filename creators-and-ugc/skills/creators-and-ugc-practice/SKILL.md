@@ -23,12 +23,12 @@ Ask one thing at a time and build nothing until the team says yes:
 1. The Room, the owner who makes the calls under Today, and the approver for price calls and last nudges.
 2. Who the creators are for: buyers, fields, languages and regions, exclusions (competitors, content types).
 3. The outreach mailbox (a Gmail Connection the owner authorises) and the team's own email domains.
-4. The target price per 1,000 views (default $200) and any currencies creators quote in.
+4. The target price per 1,000 views (default $200), any currencies creators quote in, and the desk's time zone (`DESK_TIMEZONE` on the App, for example America/New_York; UTC if unset).
 Then create the App, save each Automation with `DRY_RUN = true`, run it once, show the log, switch `DRY_RUN` off and schedule it.
 
 ## Rules the templates keep
 
 - Nothing is sent. Emails are drafts in the sender's own mailbox; a person presses Send.
-- Automations never change a creator's `stage`, `round_no` or `decision`; the owner does, under Today.
-- Each mail message is handled once; a creator reply is never logged twice.
+- Automations never set `round_no` or `decision`, and never move a creator back. Logging a reply moves `sent` to `replied` or `quoted` (the desk's own rule for every reply); every other status is the owner's call, under Today.
+- Each mail message is handled once: its id is stored with the activity, so a rerun after a failure does not log it again.
 - Paying creators, payee details and payouts are not part of this module.

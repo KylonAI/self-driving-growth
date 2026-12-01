@@ -155,6 +155,8 @@ const RATIO_LOW = 50; // below this is unusual but not a veto
 const MIN_SUBS = 100_000; // reach references only, never a veto
 const MIN_AVG_VIEWS = 10_000;
 const SETTLED_HOURS = 48; // a video counts once it is this old
+const LONG_SECONDS = 180; // Shorts and clips under 3 minutes are left out when the length is known
+const RETRY_DAYS = 7; // a channel that could not be judged waits this long before the next try
 
 /** One public-data read through the Kylon data catalog, retried once. */
 async function data(endpoint: string, params: Record<string, unknown>, asQuery = false): Promise<any> {
@@ -195,30 +197,41 @@ function judge(videos: Array<{ views: number | null; likes: number | null }>, su
   else notes.push(`views per like ${Math.round(mr)}:1`);
   const flat = nearIdentical(views);
   if (flat.length) notes.push(`${flat.length} uploads within 2% of each other`);
+  // Likes that barely move while views swing widely: another sign of a views package.
+  const cv = (xs: number[]) => { if (xs.length < 5) return null; const m = xs.reduce((a, b) => a + b, 0) / xs.length; return m ? Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length) / m : null; };
+  const likes = videos.map((v) => v.likes ?? 0).filter((v) => v > 0);
+  const cvL = cv(likes), cvV = cv(views);
+  const stuckLikes = cvL != null && cvV != null && cvL < 0.1 && cvV > 0.25;
+  if (stuckLikes) notes.push('likes do not move with views');
   if (subscribers != null && subscribers < MIN_SUBS) notes.push(`${fmt(subscribers)} subscribers`);
   if (mv != null && mv < MIN_AVG_VIEWS) notes.push(`median ${fmt(mv)} views`);
   if (mr != null && mr > RATIO_HEALTHY_MAX) return { status: 'failed', note: `Looks bought: ${notes.join(', ')} (healthy is ${RATIO_LOW} to ${RATIO_HEALTHY_MAX}:1).`, subscribers, median: mv };
-  const doubts = flat.length || mr == null || (mr != null && mr < RATIO_LOW);
+  const doubts = flat.length || stuckLikes || mr == null || (mr != null && mr < RATIO_LOW);
   return { status: 'basic_pass', note: `${doubts ? 'Passed with doubts' : 'Clean'} on the free pre-check: ${notes.join(', ')}. Run the paid hourly-views check before agreeing a price.`, subscribers, median: mv };
 }
 
 const todo = (await creators()).filter((c) => (c.check_status ?? 'unchecked') === 'unchecked' && ['listed', 'sent', 'replied', 'quoted'].includes(c.stage) && channelKey(c.channel_url) && c.decision !== 'drop');
 const S = await lastState();
 const attempts: Record<string, number> = S.attempts ?? {};
-let checked = 0, failed = 0;
-for (const c of todo) {
-  if (checked >= MAX_PER_RUN) break;
+const tried: Record<string, string> = S.tried ?? {}; // record id -> last day a check ran but could not judge
+const fresh = todo.filter((c) => !tried[c.id] || (NOW - Date.parse(tried[c.id])) / 86_400_000 >= RETRY_DAYS);
+let checked = 0, failed = 0, runs = 0;
+for (const c of fresh) {
+  if (runs >= MAX_PER_RUN) break; // every attempt counts, judged or not, so the queue keeps moving
   if ((attempts[c.id] ?? 0) >= 2) continue; // two failed reads: leave it for a person
+  runs++;
   attempts[c.id] = (attempts[c.id] ?? 0) + 1;
   try {
     const key = channelKey(c.channel_url)!;
     const prof = await data('treg.youtube.channel.profile', { channel_id: key });
-    const list = ((await data('treg.youtube.channel.videos', { channel_id: prof?.channel_id ?? key }))?.videos ?? []).slice(0, 14);
+    const list = ((await data('treg.youtube.channel.videos', { channel_id: prof?.channel_id ?? key }))?.videos ?? []).slice(0, 30);
     const videos: Array<{ views: number | null; likes: number | null }> = [];
     for (const v of list) {
       if (videos.length === 10) break;
       const d = await data('scrapecreators.youtube.video.detail', { url: `https://www.youtube.com/watch?v=${v.video_id}` }, true).catch(() => null);
       if (!d?.publishDate || NOW - Date.parse(d.publishDate) < SETTLED_HOURS * 3600_000) continue;
+      const secs = d.durationMs != null ? Number(d.durationMs) / 1000 : NaN; // the detail call returns the length in ms
+      if (Number.isFinite(secs) && secs < LONG_SECONDS) continue; // a Short: judged on long videos only
       videos.push({ views: d.viewCountInt ?? null, likes: d.likeCountInt ?? null });
     }
     const v = judge(videos, prof?.subscribers ?? null);
@@ -227,9 +240,10 @@ for (const c of todo) {
     if (v.median != null && !c.median_views) { patch.median_views = Math.round(v.median); patch.views_measured_on = TODAY; }
     await desk('PATCH', `/api/creators/${c.id}`, { data: patch });
     delete attempts[c.id];
+    if (v.status === 'unchecked') tried[c.id] = TODAY; else delete tried[c.id];
     checked++;
     if (v.status === 'failed') failed++;
   } catch (e) { console.error(`${c.name}: ${String((e as Error).message).slice(0, 200)}`); }
 }
-await saveState({ attempts });
+await saveState({ attempts, tried });
 console.log(JSON.stringify({ waiting: todo.length, checked, failed }));

@@ -158,17 +158,25 @@ const TARGET_CPM = 200; // dollars per 1,000 median views; the same target the d
 const desk_link = (c: any) => `[${String(c.name).replace(/[[\]]/g, '')}](/workspaces/${WS}/rooms/${ROOM}/threads/pending/app_record/${encodeURIComponent(`${DESK}/creators/${c.id}`)})`;
 const daysSince = (iso: string | null | undefined) => (iso ? Math.floor((NOW - Date.parse(String(iso).slice(0, 10) + 'T00:00:00Z')) / 86_400_000) : null);
 
-/** What is due for one creator today (pure, so it can be tested). */
-function dueFor(c: any): { kind: 'second_email' | 'last_nudge' | 'price_call' | 'reply_waiting' | null; why: string } {
+/** The creator's outreach emails, oldest first, from the desk's activity log (`email_sent` entries). round_no counts
+ *  counter-offers, not emails, so it is never used for the follow-up cadence. */
+async function emailsSent(id: string): Promise<string[]> {
+  const b = await desk('GET', '/api/activities', undefined, { creator_id: id });
+  return (b?.records ?? []).map((r: any) => r.data ?? r).filter((a: any) => a.kind === 'email_sent').map((a: any) => String(a.happened_on).slice(0, 10)).sort();
+}
+
+/** What is due for one creator today (pure, so it can be tested). `sent` is the dates of our outreach emails. */
+function dueFor(c: any, sent: string[]): { kind: 'second_email' | 'last_nudge' | 'price_call' | 'reply_waiting' | null; why: string } {
   if (c.decision === 'drop' || ['parked', 'won', 'slot', 'live'].includes(c.stage)) return { kind: null, why: '' };
   if (c.reply_pending) return { kind: 'reply_waiting', why: `replied ${c.reply_pending_on ?? ''}`.trim() };
-  const days = daysSince(c.last_contacted);
-  const round = Number(c.round_no ?? 0);
-  if (c.stage === 'sent' && !c.replied_on && days != null && days <= STALE_DAYS) {
-    if (round <= 1 && days >= SECOND_EMAIL_DAYS) return { kind: 'second_email', why: `${days} days since the first email, no reply` };
-    if (round === 2 && days >= THIRD_EMAIL_DAYS - SECOND_EMAIL_DAYS) return { kind: 'last_nudge', why: `two emails, no reply` };
+  if (c.stage === 'sent' && !c.replied_on && sent.length) {
+    const sinceFirst = daysSince(sent[0])!;
+    if (sinceFirst <= STALE_DAYS) {
+      if (sent.length === 1 && sinceFirst >= SECOND_EMAIL_DAYS) return { kind: 'second_email', why: `${sinceFirst} days since the first email, no reply` };
+      if (sent.length === 2 && sinceFirst >= THIRD_EMAIL_DAYS) return { kind: 'last_nudge', why: `two emails over ${sinceFirst} days, no reply` };
+    }
   }
-  if (c.stage === 'quoted' && round >= 3) return { kind: 'price_call', why: `three counter rounds without a deal` };
+  if (c.stage === 'quoted' && Number(c.round_no ?? 0) >= 3) return { kind: 'price_call', why: `three counter rounds without a deal` };
   return { kind: null, why: '' };
 }
 
@@ -177,12 +185,13 @@ const S = await lastState();
 const nudged: Record<string, string> = S.nudged ?? {}; // record id + kind -> date the line was posted
 const buckets: Record<string, string[]> = { reply_waiting: [], second_email: [], last_nudge: [], price_call: [] };
 for (const c of all) {
-  const d = dueFor(c);
+  const sent = c.stage === 'sent' && !c.replied_on && !c.reply_pending && c.decision !== 'drop' ? await emailsSent(c.id) : [];
+  const d = dueFor(c, sent);
   if (!d.kind) continue;
   const target = c.median_views ? (c.median_views * TARGET_CPM) / 1000 : null;
   const extra = d.kind === 'price_call' ? `, quote ${money(c.quote_usd)}, target ${money(target)}` : '';
   buckets[d.kind].push(`- ${desk_link(c)}: ${d.why}${extra}`);
-  const key = `${c.id}:${d.kind}:${c.round_no ?? 0}`;
+  const key = `${c.id}:${d.kind}:${d.kind === 'price_call' ? c.round_no ?? 0 : sent.length}`;
   if (d.kind === 'reply_waiting' || nudged[key]) continue;
   const line = d.kind === 'second_email'
     ? `${TODAY}: ${d.why}. The second email is due: draft it here for review (prompts/follow-up-email.md), a different recent video, no price.`
