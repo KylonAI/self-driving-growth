@@ -1,6 +1,6 @@
 ---
 name: launch-and-content-practice
-description: Run a team's launches and recurring content from one Launch Calendar. Sets up the calendar App, reminders on launch day and the three days before, a weekly reminder that keeps recurring posts (a feature post, an integration post) on the calendar, the X follow-up that replies with the launch's call to action 3 minutes after the post goes out and writes the post link back, and the numbers at 24 hours, 72 hours and 7 days (impressions, clicks, signups from X). Includes prompts for a weekly changelog entry and a pricing article drafted from official sources. Use when a team wants to plan launches in one place, follow up X posts the same way every time, or read what each launch brought.
+description: Run a team's launches and recurring content from one Launch Calendar. Sets up the calendar App, reminders on launch day and the three days before, a weekly reminder that keeps recurring posts (a feature post, an integration post) on the calendar, the X follow-up that replies with the launch's call to action 3 minutes after the post goes out (no automated likes or reposts) and writes the post link back, and the numbers at 24 hours, 72 hours and 7 days (impressions, clicks, signups from X). Includes prompts for a weekly changelog entry and a pricing article drafted from official sources. Use when a team wants to plan launches in one place, follow up X posts the same way every time, or read what each launch brought.
 ---
 
 # Launch and content
@@ -31,6 +31,6 @@ Then create the App, save each Automation with `DRY_RUN = true`, run each once, 
 ## Rules the templates keep
 
 - Nothing is posted unless a person set the launch to Ready to post; that status is the approval for the CTA reply. The reply is sent once: a reply of the account's own that already carries the team's link counts as done.
-- No automated likes. X's automation rules do not allow liking posts automatically. Reposts from the team's other accounts are optional and off by default.
+- No automated likes or reposts. X's automation rules do not allow automated likes, and its authenticity policy treats one operator using several accounts to engage with the same post as inflating it. People like and repost by hand.
 - The numbers Automation only reads X and analytics. A source that fails is retried next hour; after 6 hours the card goes out with the gap named, and a stored number is never blanked.
 - Every Automation reads everything and writes nothing while `DRY_RUN` is true.

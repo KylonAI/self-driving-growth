@@ -6,7 +6,7 @@ Plan every launch in one calendar, and let the follow-up happen the same way eve
 - **The X follow-up, by itself.** When a launch marked Ready to post goes out, the posting account replies with the call to action three minutes later, links tagged for tracking, and the post link is written back to the calendar.
 - **What each launch brought.** At 24 hours, 72 hours and 7 days a card in the launch's thread shows impressions, clicks and signups that came from X, and the calendar keeps the numbers.
 
-People decide what goes out and press Post. The Automations remind, follow up and count. There are no automated likes: X's automation rules do not allow them.
+People decide what goes out and press Post. The Automations remind, follow up and count. There are no automated likes or reposts: X's automation rules do not allow automated likes, and its authenticity policy counts several accounts engaging with the same post as inflating it.
 
 ## What is inside
 
@@ -21,7 +21,7 @@ Automation templates (`skills/launch-and-content-practice/code/automations/`):
 | --- | --- | --- | --- |
 | `launch-reminders.ts` | Daily | Calendar | One message |
 | `weekly-series-reminder.ts` | Mondays | Calendar | A record for a series week when it is missing; one message per owner |
-| `x-post-follow-up.ts` | Every 10 minutes | Calendar, the posting account on X | One CTA reply per launch, optional reposts, the post link and status on the record, one card |
+| `x-post-follow-up.ts` | Every 10 minutes | Calendar, the posting account on X | One CTA reply per launch, the post link and status on the record, one card |
 | `launch-numbers.ts` | Hourly | Calendar, X, product analytics | Launch Clicks rows, a few numbers on the launch, a card per checkpoint |
 
 Prompts: a weekly changelog entry from releases, and a pricing article drafted from official sources when a tool your buyers compare changes its plans.
@@ -45,8 +45,8 @@ Prompts: a weekly changelog entry from releases, and a pricing article drafted f
 | `x-post-follow-up.ts` | Dry run on a real post from 14 hours earlier, with the account's real key | Found the post from its link, found the reply already sent and did not reply again, wrote nothing |
 | CTA reply text | Unit checks of the reply builder | 9 of 9: tags only your domains, keeps tags a person set, falls back to the landing page, 280-character limit with links counted as 23 |
 | `launch-numbers.ts` | Dry run on a real calendar with a real X key and real analytics | Read 2 posted launches, prepared row and launch updates and 2 checkpoint cards, wrote nothing |
-| Not tested | A live CTA reply and a live repost from this template (the dry run stops before posting); the weekly series creating a record (it found existing ones); LinkedIn, YouTube and newsletter launches have no follow-up or numbers Automation here; the two prompts have not been run from this package | |
+| Not tested | A live CTA reply from this template (the dry run stops before posting); the weekly series creating a record (it found existing ones); LinkedIn, YouTube and newsletter launches have no follow-up or numbers Automation here; the two prompts have not been run from this package | |
 
 ## Not included
 
-Paying creators and granting credits or discount codes stay out of this module. Liking posts from team accounts is left out on purpose.
+Paying creators and granting credits or discount codes stay out of this module. Liking or reposting from team accounts is left out on purpose.

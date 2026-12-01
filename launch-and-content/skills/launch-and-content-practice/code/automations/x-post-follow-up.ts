@@ -106,17 +106,17 @@ async function post(text: string) {
 // ===== End of shared helpers. =====
 
 // X post follow-up: when a launch marked Ready to post goes out on X, reply once from the posting account with the
-// launch's CTA 3 minutes later, optionally repost from your other accounts, write the post link back and post one
+// launch's CTA 3 minutes later, write the post link back and post one
 // result card in the launch's thread. Schedule: cron "*/10 * * * *". Guide: ../../references/x-post-follow-up.md.
 // A person setting the status to Ready to post is the approval for the CTA reply; nothing else is posted.
-// No automated likes: X's automation rules do not allow liking posts in an automated manner.
+// No automated likes or reposts: X's automation rules do not allow automated likes, and its authenticity policy treats
+// one operator using several accounts to engage with the same post as inflating it. People like and repost by hand.
 type XAccount = { handle: string; userId: string; envPrefix: string };
 // Accounts the calendar's `account` option maps to. Each needs an X API key with write access (OAuth 1.0a user
 // context) attached to this Automation through a Connection, as <envPrefix>API_KEY, API_SECRET, ACCESS_TOKEN and
 // ACCESS_TOKEN_SECRET.
 const POSTERS: Record<string, XAccount> = __POSTERS__;
 // e.g. { brand: { handle: 'northwind_hq', userId: '1234567890', envPrefix: 'BRAND_X_' } }
-const REPOSTERS: XAccount[] = []; // optional: your other accounts that repost each launch post (keep this short)
 const OUR_DOMAINS = __OUR_DOMAINS__; // e.g. ['northwind.example'] : links to these get UTM tags in the CTA reply
 const WINDOW_MS = 9.5 * 60_000; // runs every 10 minutes; never overlaps the next run
 const LOOKAHEAD_MS = 10 * 60_000; // pick posts due before the next run starts
@@ -197,7 +197,6 @@ function buildReply(d: any, handle: string): { text?: string; reason?: string } 
 // ---------- state ----------
 type Item = {
   title?: string; account?: string; post_time?: string; tweet_id?: string; created_at?: string;
-  reposts?: Record<string, string>; tries?: Record<string, number>;
   reply_id?: string; reply_skip?: string; reply_tries?: number; wrote_back?: boolean; card?: boolean; gave_up?: boolean;
 };
 const S: { items: Record<string, Item>; lease_until?: number } = await lastState();
@@ -225,7 +224,6 @@ const due = records.filter((r) => {
 for (const r of due) {
   const it = (S.items[r.id] = S.items[r.id] ?? {});
   it.title = r.data.title; it.account = r.data.account; it.post_time = r.data.post_time;
-  it.reposts = it.reposts ?? {}; it.tries = it.tries ?? {};
 }
 console.log(`due ${due.length}: ${due.map((r) => `${r.data.title} ${r.data.post_time}`).join(' | ') || '-'}`);
 const taken = () => new Set(Object.values(S.items).map((i) => i.tweet_id).filter(Boolean) as string[]);
@@ -251,24 +249,6 @@ async function detect(rec: { data: any }, it: Item, a: XAccount) {
   console.log(`found ${it.title}: ${it.tweet_id} at ${it.created_at}`);
   return true;
 }
-
-async function repost(it: Item, poster: XAccount) {
-  for (const a of REPOSTERS) {
-    if (a.handle === poster.handle || it.reposts![a.handle] === 'ok' || (it.tries![a.handle] ?? 0) >= MAX_TRIES) continue;
-    try {
-      if (!(await keyIsAccount(a))) throw new Error('key not usable');
-      const j = await x(a, 'POST', `https://api.x.com/2/users/${a.userId}/retweets`, {}, { tweet_id: it.tweet_id });
-      if (j?.data?.retweeted !== true) throw new Error(JSON.stringify(j).slice(0, 120));
-      it.reposts![a.handle] = 'ok';
-    } catch (e) {
-      const m = String((e as Error).message ?? e);
-      if (/already/i.test(m)) it.reposts![a.handle] = 'ok';
-      else { it.tries![a.handle] = (it.tries![a.handle] ?? 0) + 1; it.reposts![a.handle] = m.slice(0, 120); }
-    }
-  }
-}
-const repostsDone = (it: Item, poster: XAccount) =>
-  REPOSTERS.every((a) => a.handle === poster.handle || it.reposts![a.handle] === 'ok' || (it.tries![a.handle] ?? 0) >= MAX_TRIES);
 
 async function reply(rec: { data: any }, it: Item, a: XAccount) {
   const { text, reason } = buildReply(rec.data, a.handle);
@@ -301,15 +281,12 @@ async function writeBack(rec: { id: string; data: any }, it: Item, a: XAccount) 
 
 async function card(rec: { id: string }, it: Item, a: XAccount, problem?: string) {
   const url = `https://x.com/${a.handle}/status/${it.tweet_id}`;
-  const okReposts = REPOSTERS.filter((r) => it.reposts?.[r.handle] === 'ok').map((r) => '@' + r.handle);
-  const badReposts = REPOSTERS.filter((r) => it.reposts?.[r.handle] && it.reposts[r.handle] !== 'ok').map((r) => '@' + r.handle);
   const blocks: unknown[] = problem
     ? [{ type: 'alert', tone: 'warning', text: problem }]
     : [
       { type: 'markdown', content: `**${it.title}** is out · [open the post](${url})` },
       { type: 'key_values', items: [
         { label: 'CTA reply', value: it.reply_id ? `[open the reply](https://x.com/${a.handle}/status/${it.reply_id})` : 'not sent', hint: it.reply_skip, tone: it.reply_id ? 'success' : 'warning' },
-        ...(REPOSTERS.length ? [{ label: 'Reposts', value: okReposts.join(', ') || 'none', hint: badReposts.length ? `failed: ${badReposts.join(', ')}` : undefined, tone: badReposts.length ? 'warning' : 'success' }] : []),
       ] },
       { type: 'markdown', content: 'Post link and post time written back; status set to Posted.' },
     ];
@@ -334,16 +311,15 @@ while (Date.now() < START + WINDOW_MS) {
         if (!(await detect(rec, it, a))) {
           if (clock() > t + GIVE_UP_MS) {
             it.gave_up = true;
-            await card(rec, it, a, `Post time passed 25 minutes ago and the post is not on @${a.handle}. Nothing was replied or reposted. If it went out, add the post link to the record and the next run picks it up.`);
+            await card(rec, it, a, `Post time passed 25 minutes ago and the post is not on @${a.handle}. Nothing was replied. If it went out, add the post link to the record and the next run picks it up.`);
           }
           await saveState(S);
           continue;
         }
         await saveState(S);
       }
-      if (!repostsDone(it, a)) { await repost(it, a); await saveState(S); }
       if (!it.reply_id && !it.reply_skip && clock() >= Date.parse(it.created_at!) + REPLY_DELAY_MS) { await reply(rec, it, a); await saveState(S); }
-      if ((it.reply_id || it.reply_skip) && repostsDone(it, a)) {
+      if (it.reply_id || it.reply_skip) {
         if (!it.wrote_back) { await writeBack(rec, it, a); await saveState(S); }
         if (!it.card) { await card(rec, it, a); await saveState(S); }
       }
