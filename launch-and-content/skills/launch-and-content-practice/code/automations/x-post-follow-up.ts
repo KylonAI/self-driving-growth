@@ -197,7 +197,7 @@ function buildReply(d: any, handle: string): { text?: string; reason?: string } 
 // ---------- state ----------
 type Item = {
   title?: string; account?: string; post_time?: string; tweet_id?: string; created_at?: string;
-  reply_id?: string; reply_skip?: string; reply_tries?: number; wrote_back?: boolean; card?: boolean; gave_up?: boolean;
+  reply_id?: string; reply_skip?: string; reply_tries?: number; wrote_back?: boolean; card?: boolean; gave_up?: boolean; pulled_back?: boolean;
 };
 const S: { items: Record<string, Item>; lease_until?: number } = await lastState();
 S.items = S.items ?? {};
@@ -277,12 +277,18 @@ async function reply(rec: { id: string; data: any }, it: Item, a: XAccount) {
   // Read the record again right before replying: a person may have pulled the launch back since the run started.
   const fresh = await cal('GET', `/api/launches/${rec.id}`);
   const d = fresh?.data ?? fresh;
-  if (!d || !['ready', 'posted'].includes(d.status)) { it.reply_skip = 'the launch is no longer Ready to post'; return; }
+  if (!d || !['ready', 'posted'].includes(d.status)) { it.pulled_back = true; it.reply_skip = 'the launch was moved back from Ready to post'; return; }
   const { text, reason } = buildReply(d, a.handle);
   if (!text) { it.reply_skip = reason; return; }
   if (!(await keyIsAccount(a))) { it.reply_tries = (it.reply_tries ?? 0) + 1; if (it.reply_tries >= MAX_TRIES) it.reply_skip = 'no usable key for the posting account'; return; }
   // Idempotency: any reply of the account's own under this post counts as done, whatever it links to.
-  const mine = await timeline(a, { since_id: it.tweet_id! });
+  let mine: any[];
+  try { mine = await timeline(a, { since_id: it.tweet_id! }); }
+  catch (e) {
+    it.reply_tries = (it.reply_tries ?? 0) + 1;
+    if (it.reply_tries >= MAX_TRIES) it.reply_skip = `could not read the conversation: ${String((e as Error).message).slice(0, 100)}`;
+    return;
+  }
   const existing = mine.find((p) => p.id !== it.tweet_id && (p.conversation_id === it.tweet_id ||
     (p.referenced_tweets ?? []).some((r: any) => r.type === 'replied_to' && r.id === it.tweet_id)));
   if (existing) { it.reply_id = existing.id; return; }
@@ -320,7 +326,7 @@ async function card(rec: { id: string }, it: Item, a: XAccount, problem?: string
       { type: 'key_values', items: [
         { label: 'CTA reply', value: it.reply_id ? `[open the reply](https://x.com/${a.handle}/status/${it.reply_id})` : 'not sent', hint: it.reply_skip, tone: it.reply_id ? 'success' : 'warning' },
       ] },
-      { type: 'markdown', content: 'Post link and post time written back; status set to Posted.' },
+      { type: 'markdown', content: it.pulled_back ? 'The launch was moved back from Ready to post, so no reply was sent and the record was left as it is.' : 'Post link and post time written back; status set to Posted.' },
     ];
   const fallback = problem ? `${it.title}: ${problem}` : `${it.title} is out ${url}: CTA reply ${it.reply_id ? 'sent' : `not sent (${it.reply_skip ?? ''})`}.`;
   await cardInRecordThread('launches', rec.id, fallback, blocks);
@@ -352,7 +358,8 @@ while (Date.now() < START + WINDOW_MS) {
       }
       if (!it.reply_id && !it.reply_skip && clock() >= Date.parse(it.created_at!) + REPLY_DELAY_MS) { await reply(rec, it, a); await saveState(S); }
       if (it.reply_id || it.reply_skip) {
-        if (!it.wrote_back) { await writeBack(rec, it, a); await saveState(S); }
+        // A launch a person pulled back keeps their status: nothing is written back, the card says what happened.
+        if (!it.wrote_back && !it.pulled_back) { await writeBack(rec, it, a); await saveState(S); }
         if (!it.card) { await card(rec, it, a); await saveState(S); }
       }
     } catch (e) {
