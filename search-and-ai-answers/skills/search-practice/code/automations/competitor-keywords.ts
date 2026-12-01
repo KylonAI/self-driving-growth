@@ -371,7 +371,8 @@ if (volumeOk) for (const b of brands) {
   }
 }
 const dropped = { low: 0, steady: 0, ranks: [] as string[], noTutorial: [] as string[], noData: [] as string[] };
-const demandMoved = (g: Group) => { const p = saved.proposed[g.key]; return !p || Math.abs(g.volume - p.volume) / Math.max(p.volume, MIN_VOLUME) >= DEMAND_CHANGE; };
+// With some keyword data missing the total is a floor, so a drop is not trusted as a change in demand.
+const demandMoved = (g: Group) => { const p = saved.proposed[g.key]; return !p || (!(g.missing.length && g.volume < p.volume) && Math.abs(g.volume - p.volume) / Math.max(p.volume, MIN_VOLUME) >= DEMAND_CHANGE); };
 let open = groups.filter((g) => {
   // Under the floor only when every target keyword has data; with data missing it is unknown, not low.
   if (g.volume < MIN_VOLUME && g.missing.length) { dropped.noData.push(...g.missing); return false; }

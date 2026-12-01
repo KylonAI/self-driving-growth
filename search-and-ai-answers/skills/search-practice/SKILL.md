@@ -22,7 +22,7 @@ Ask one thing at a time and build nothing until the team says yes:
 1. The site and docs hosts, their sitemaps, and the Room for alerts.
 2. The pages that matter most: home, pricing, sign-up, and every page paid traffic lands on.
 3. The IndexNow key (hosted as a text file on the site) and where to keep it as an environment variable.
-4. Competitors and their brand names; the search markets and languages.
+4. Competitors and their brand names; the search markets and languages, and the site's locale path prefixes (for example `ja`, `de`) so translated pages are not mistaken for comparison pages.
 
 ## Rules the templates keep
 
