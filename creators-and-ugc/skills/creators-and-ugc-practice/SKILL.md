@@ -1,6 +1,6 @@
 ---
 name: creators-and-ugc-practice
-description: Run a paid creator program from one deal desk. Sets up the YouTube deal desk App (candidate pool, outreach, replies, quotes, counter rounds, slots, live videos), finds creators by content and audience fit before size, runs a free fake-views pre-check on every new candidate, syncs creator replies from the outreach mailbox into each creator's thread and the desk, and posts a weekday card of replies waiting, follow-ups due and price calls. Includes prompts for discovery, first and follow-up emails, counter-offers, post numbers, a UGC weekly report and a UGC approval email, all drafts a person sends. Use when a team wants to source, vet and negotiate with creators in one place, or asks whether a creator fits or a price is fair.
+description: Run a paid creator program from one deal desk. Sets up the YouTube deal desk App (candidate pool, outreach, replies, quotes, counter rounds, slots, live videos), finds creators by content and audience fit before size, ranks them by how many accounts on the team's own target list follow them, runs a free fake-views pre-check on every new candidate, syncs creator replies from the outreach mailbox into each creator's thread and the desk, and posts a weekday card of replies waiting, follow-ups due and price calls. Includes prompts for discovery, first and follow-up emails, counter-offers, post numbers, a UGC weekly report and a UGC approval email, all drafts a person sends. Use when a team wants to source, vet and negotiate with creators in one place, or asks whether a creator fits or a price is fair.
 ---
 
 # Creators and UGC
@@ -16,6 +16,7 @@ One desk holds every creator from candidate to live video. Each creator has one 
    - `follow-ups-and-todo.ts`: weekday mornings, the to-do card and the follow-up lines. See `references/replies-and-follow-ups.md`.
 3. The prompts in `prompts/` for the agent's drafting and reporting work: `discovery.md`, `first-email.md`, `follow-up-email.md`, `counter-email.md`, `post-metrics.md`, `ugc-weekly-report.md`, `ugc-approval-email.md`.
 4. How to judge fit and price: `references/fit-and-sourcing.md`, `references/negotiation.md`.
+5. Optional, reach on your list: `code/scripts/list_reach.py` counts how many accounts on the team's own target list follow each candidate. See `references/list-reach.md`. The list is the team's; it stays in their workspace and is never committed.
 
 ## Setting it up for a team
 
@@ -24,6 +25,7 @@ Ask one thing at a time and build nothing until the team says yes:
 2. Who the creators are for: buyers, fields, languages and regions, exclusions (competitors, content types).
 3. The outreach mailbox (a Gmail Connection the owner authorises) and the team's own email domains.
 4. The target price per 1,000 views (default $200), any currencies creators quote in, and the desk's time zone (`DESK_TIMEZONE` on the App, for example America/New_York; UTC if unset).
+5. Optional: whether they keep a target list for reach on your list, where it lives in their workspace, and whose X API token fetches the follow data. Never ask them to paste the list into a shared Room.
 Then create the App, save each Automation with `DRY_RUN = true`, run it once, show the log, switch `DRY_RUN` off and schedule it.
 
 ## Rules the templates keep

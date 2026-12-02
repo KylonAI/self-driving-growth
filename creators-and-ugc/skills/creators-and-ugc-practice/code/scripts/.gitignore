@@ -1,0 +1,6 @@
+# Your target list and everything made from it stay out of git.
+# Better still, keep them outside this repo entirely.
+*.txt
+*.json
+*.csv
+*.tmp

@@ -3,6 +3,7 @@
 Run a paid creator program from one desk, with people making every call that matters.
 
 - **Find creators who fit, not just big ones.** Candidates are judged on what their videos show and who watches before size or price, then land on the desk for the owner to say send or skip.
+- **Rank by who you want to reach.** An optional script counts how many accounts on your own target list follow each candidate on X, so a smaller creator your buyers follow can beat a bigger one they do not. You bring the list; it stays in your workspace.
 - **Catch bought views before you pay.** Every new candidate gets a free pre-check (views per like, suspiciously identical view counts); the paid hourly-views check is kept for creators you are about to price.
 - **Every reply in the right place.** Replies from the outreach mailbox are matched to each creator, logged on the desk with any quote, and written into the creator's own thread. A weekday card shows who is waiting on you, which follow-ups are due and which price calls need the approver.
 
@@ -13,7 +14,7 @@ Nothing here sends email: every message is a draft a person reviews and sends.
 | Path | What it is |
 | --- | --- |
 | [skills/deal-desk-template-source](skills/deal-desk-template-source/) | The deal desk App: creators (stage, quote, counter rounds, slot, live video, checks) and their activity log, with Today, List, Deals, Slots, Sourcing and Review pages and an empty database |
-| [skills/creators-and-ugc-practice](skills/creators-and-ugc-practice/) | The skill an agent follows to set it up, three Automation templates, seven prompts and the references |
+| [skills/creators-and-ugc-practice](skills/creators-and-ugc-practice/) | The skill an agent follows to set it up, three Automation templates, the reach-on-your-list script, seven prompts and the references |
 
 Automation templates (`skills/creators-and-ugc-practice/code/automations/`):
 
@@ -45,7 +46,8 @@ Prompts: daily discovery, first email, second email and last nudge, counter-offe
 | Follow-up rules | Throwaway unit checks of what is due when, counted from logged emails (not shipped in the repo) | 13 of 13 |
 | `reply-sync.ts` | Dry runs on a real Gmail mailbox (counts only), writing nothing | Read 662 messages over 14 days and 125 over the default 3, none from a creator on that desk, nothing logged |
 | Reply reader | The model reading five made-up replies (throwaway script, not shipped) | 5 of 5: quotes in USD and EUR, a question, a decline, an out-of-office |
-| Not tested | A real creator reply going through `reply-sync.ts` end to end (the mailbox tested had none); the paid hourly-views check (described, not packaged); the seven prompts have not been run from this package | |
+| `code/scripts/list_reach.py` | `python3 -m unittest` on `test_list_reach.py`: tiers and the 3-person minimum, handle and link forms, bad list lines, ranking, list members kept out of targets (with or without follow data), the views-per-like flag, CSV in and out (Excel byte-order mark, duplicates), and fetch against a fake X API (paging cap, protected, hidden and missing accounts, one rate-limit wait, a far reset, a bad token and a missing access level stopping without marking anyone, resume, dropping removed accounts, retry). Made-up handles only | 19 of 19 |
+| Not tested | A real creator reply going through `reply-sync.ts` end to end (the mailbox tested had none); the paid hourly-views check (described, not packaged); the seven prompts have not been run from this package; `list_reach.py fetch` has not been run against the live X API from this package | |
 
 ## Not included
 

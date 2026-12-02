@@ -12,6 +12,8 @@ Stop at the first gate a creator fails and write the reason on their desk record
 4. **One line.** Write "shows <tools>; watched by <who>, because <evidence>". If you cannot write it, do not contact them.
 5. **Then** size (subscribers and median views of settled videos), the fake-views check (`references/channel-checks.md`) and price (`references/negotiation.md`).
 
+On X, or when you have follow data for another platform, add reach on your list: how many accounts on your own target list follow the candidate (`references/list-reach.md`). Use it to rank creators who pass the gates, not to replace them.
+
 Also before any outreach: audience language and region match the campaign; no direct competitor sponsorships in the last few months; no adult, sexual or overtly political content; an agency or manager listed on the channel means you contact the agency.
 
 ## Where to look (one candidate list, then the gates)
