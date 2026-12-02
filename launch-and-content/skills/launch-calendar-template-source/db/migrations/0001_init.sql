@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS launch_creators (
   cm_link TEXT NULL,
   owner TEXT NULL,
   notes TEXT NULL,
-  core_circle INTEGER NULL,
+  target_list_followers INTEGER NULL,
   data_review TEXT NULL,
   review_note TEXT NULL,
   history TEXT NULL,

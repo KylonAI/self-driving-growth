@@ -21,7 +21,7 @@ const tableColumnKeys = [
   "status",
   "outreach_update",
   "last_touch_at",
-  "core_circle",
+  "target_list_followers",
   "data_review",
   "review_note",
   "history",

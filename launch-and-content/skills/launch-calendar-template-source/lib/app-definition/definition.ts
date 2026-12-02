@@ -862,9 +862,9 @@ export const appDefinition: AppDefinition = {
                 "label": "Igniter"
               },
               {
-                "id": "core",
+                "id": "target",
                 "color": "purple",
-                "label": "Core circle"
+                "label": "On target list"
               },
               {
                 "id": "main",
@@ -1218,9 +1218,10 @@ export const appDefinition: AppDefinition = {
           "type": "text"
         },
         {
-          "key": "core_circle",
-          "column": "core_circle",
-          "label": "Core audience followers",
+          "key": "target_list_followers",
+          "column": "target_list_followers",
+          "label": "Target-list followers",
+          "description": "How many names on your own target list follow this creator. Keep the list in your workspace, not in this template.",
           "type": "number"
         },
         {
