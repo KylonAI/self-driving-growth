@@ -2,10 +2,6 @@
 
 Marketing and growth workflows that run by themselves, packaged so an agent can set them up for a team.
 
-[![Watch the 40-second intro to Self-driving growth on YouTube](docs/intro.jpg)](https://www.youtube.com/watch?v=emu5-Zx3KgM)
-
-Watch the [40-second intro on YouTube](https://www.youtube.com/watch?v=emu5-Zx3KgM).
-
 See how it runs at Kylon: [kylon.link/gh-sdgrowth](https://kylon.link/gh-sdgrowth)
 
 This is the growth layer we run at [Kylon](https://kylon.link/gh-sdgrowth): planning and following up launches, finding and checking creators, watching competitors and trends, keeping search and AI answers healthy, sending conversions back to ad platforms, and reporting on all of it. Each folder is one module: the Skills an agent installs, Automation templates, prompts and a plain account of what has been tested and what has only been type checked. People stay in charge where it matters: agents draft and check, a person approves and sends.
