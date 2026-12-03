@@ -119,6 +119,8 @@ const GOAL = { signups_7d: __GOAL_SIGNUPS_7D__, launches_per_week: __GOAL_LAUNCH
 const LOOK_AHEAD_DAYS = 7;   // the "next launch" is the first X launch in the next 7 days that is not dropped
 const PAID_DEALS = ['package', 'per_post', 'monthly'];
 const QUOTE_INTERACTIONS = ['qt', 'qt_plus'];
+const READY_STATUSES = ['confirmed', 'briefed', 'draft_review', 'scheduled']; // same as partner-quote-kit.ts
+const MAP_STALE_DAYS = 16;      // account-map re-reads each seed every 14 days; 2 days of slack
 
 /** Read every record of one entity of the Account map App (read only). */
 async function mapList(entity: 'accounts' | 'ties'): Promise<any[] | null> {
@@ -179,17 +181,21 @@ else {
   const seeds = accounts.filter((a) => a.seed === true || a.seed === 'true');
   const withData = seeds.filter((s) => s.follows_read_at && s.follows_status !== 'unavailable').length;
   const strong = accounts.filter((a) => ['S', 'A', 'B'].includes(String(a.tier))).length;
-  const latest = Math.max(0, ...accounts.map((a) => Date.parse(a.refreshed_at || '') || 0));
-  const stale = !latest || NOW - latest > 3 * DAY;
+  // account-map reads one seed's follows per run and re-reads each seed every 14 days, so the newest
+  // follows_read_at tells whether it is still running (rows whose counts did not change are not rewritten).
+  const latest = Math.max(0, ...seeds.map((s) => Date.parse(s.follows_read_at || '') || 0));
+  const stale = !latest || NOW - latest > MAP_STALE_DAYS * DAY;
   steps.push({ name: 'Find', state: !seeds.length ? 'blocked' : stale ? 'open' : target.length ? 'ok' : 'open',
     line: `${seeds.length} seeds (${withData} read), ${strong} accounts at B or above, ${ties?.length ?? 0} ties; ${target.length} creator rows on the next launch.`,
-    next: !seeds.length ? 'Add seed accounts to the Account map App.' : stale ? 'The map has not refreshed in 3 days; check the account-map Automation.' : target.length ? 'Nothing.' : 'Add creator rows to the next launch from the S, A and B accounts.' });
+    next: !seeds.length ? 'Add seed accounts to the Account map App.' : stale ? `No seed has been read in ${MAP_STALE_DAYS} days; check the account-map Automation.` : target.length ? 'Nothing.' : 'Add creator rows to the next launch from the S, A and B accounts.' });
 }
 
 // 3. Spread: paid partners set to quote have a draft, and confirmed ones are briefed.
 const partners = target.filter((r) => PAID_DEALS.includes(r.data?.deal));
 const quoters = partners.filter((r) => QUOTE_INTERACTIONS.includes(r.data?.interaction));
-const noDraft = quoters.filter((r) => !String(r.data?.draft ?? '').trim()).length;
+// partner-quote-kit only drafts for partners in these statuses, so only they count as missing a draft.
+const draftable = quoters.filter((r) => READY_STATUSES.includes(r.data?.status));
+const noDraft = draftable.filter((r) => !String(r.data?.draft ?? '').trim()).length;
 const notConfirmed = partners.filter((r) => ['candidate', 'to_contact', 'contacted', 'negotiating'].includes(r.data?.status)).length;
 if (!next) steps.push({ name: 'Spread', state: 'n/a', line: 'No next launch.', next: 'Nothing until a launch is on the calendar.' });
 else if (!partners.length) steps.push({ name: 'Spread', state: 'open', line: 'No paid partners on the next launch.', next: 'Add partners on the launch and agree terms on the deal desk.' });
@@ -227,7 +233,13 @@ const blocks = [
   ] },
   { type: 'markdown', content: steps.map((s, i) => `**${i + 1}. ${s.name}** · ${mark(s.state)}\n${s.line}\nNext: ${s.next}`).join('\n\n') + (gaps.length ? `\n\n_Gaps: ${gaps.join('; ')}._` : '') },
 ];
-if (next) await cardInRecordThread('launches', next.record_id, fallback, blocks);
-else await workspace('POST', `/rooms/${ROOM}/messages/ui`, { fallback_text: fallback, blocks });
-await saveState({ last_run_at: new Date(NOW).toISOString(), steps: steps.map((s) => [s.name, s.state]) });
+// One card a day: a manual re-run on the same day does not post a second one.
+const today = new Date(NOW).toISOString().slice(0, 10);
+const prev = await lastState();
+if (prev?.last_day === today) console.log(`card for ${today} already posted`);
+else {
+  if (next) await cardInRecordThread('launches', next.record_id, fallback, blocks);
+  else await workspace('POST', `/rooms/${ROOM}/messages/ui`, { fallback_text: fallback, blocks });
+  await saveState({ last_day: today, last_run_at: new Date(NOW).toISOString(), steps: steps.map((s) => [s.name, s.state]) });
+}
 console.log(JSON.stringify({ next: next?.record_id ?? null, steps: steps.map((s) => `${s.name}:${s.state}`), signups7, launches7: week.length, gaps }));

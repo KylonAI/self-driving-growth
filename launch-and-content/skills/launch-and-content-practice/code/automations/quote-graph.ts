@@ -143,14 +143,14 @@ async function quotesOf(postId: string, pages: number): Promise<{ list: Quote[];
   for (let p = 0; p < pages; p++) {
     const res = await data('anyapi.x.search.posts', { query: `quoted_tweet_id:${postId}`, limit: 20, queryType: 'Latest', ...(cursor ? { cursor } : {}) });
     const d = res?.data ?? res;
-    const items: any[] = d?.items ?? d?.tweets ?? [];
-    if (!Array.isArray(items)) throw new Error('unexpected X search shape');
+    const items: any[] = d?.items ?? d?.tweets;
+    if (!Array.isArray(items)) throw new Error('unexpected X search shape'); // a failed read never counts as "no quotes"
     for (const t of items) {
       const id = String(t?.id ?? '');
       const handle = String(t?.authorUsername ?? t?.author?.userName ?? '');
       if (!/^\d+$/.test(id) || !handle) continue;
       out.push({ id, handle, followers: numOrNull(t.authorFollowers ?? t.author?.followers), views: n0(t.viewCount), likes: n0(t.likeCount),
-        replies: n0(t.replyCount), quotes: n0(t.quoteCount), at: n0(t.createdUtc) * 1000 || postMs(id), of: postId });
+        replies: n0(t.replyCount), quotes: n0(t.quoteCount), at: postMs(id), of: postId });
     }
     const next = d?.nextCursor ?? d?.next_cursor;
     if (!items.length || !next || next === cursor) return { list: out, complete: true };

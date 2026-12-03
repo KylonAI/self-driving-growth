@@ -35,12 +35,12 @@ profile link, a link to the row, the angle and one line on what to check.
 
 Drafts only. The owner reviews each draft, sends it to the partner, and the partner edits it and posts it from their own
 account with the paid partnership label. Nothing is posted, liked or reposted from here, and the price and payment
-fields of a row are never read.
+fields of a row are never sent to the model or shown in a card.
 
 ## Configuration
 
 - `__QT_ANGLES__`: up to six one-line angles, in the order of Angle 1 to Angle 6, for example "what they would hand off
-  first" or "a before and after from their own week".
+  first" or "the one task they stopped doing by hand".
 - `__MODEL__`: a current Claude Sonnet works well.
 - Ships with `DRY_RUN = true`: it reads the calendar and X, calls the model, prints the drafts and the card, and writes
   nothing.

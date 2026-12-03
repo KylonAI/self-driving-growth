@@ -17,15 +17,21 @@ Each step gets a state (Done, In progress, Needs a person, Not set up), one line
 1. **Signal.** Is there an X launch in the next 7 days, and does it have a hook and an angle? With none, it counts the
    ideas and planned launches in the next two weeks and asks for one from the radars.
 2. **Find.** Seeds in the account map, how many have follow data, accounts at B or above, ties between seeds, whether
-   the map refreshed in the last 3 days, and how many creator rows the next launch has.
-3. **Spread.** On the next launch: paid partners, how many are set to quote, how many have a draft, and how many are
-   not confirmed yet.
+   a seed's follows were read in the last 16 days (account-map re-reads each seed every 14), and how many creator rows
+   the next launch has.
+3. **Spread.** On the next launch: paid partners, how many are set to quote, how many of the confirmed ones have a
+   draft, and how many are not confirmed yet.
 4. **Amplify.** On the last X launch posted in 8 days: how many paid partners have a live post, their views, and the
-   Quote graph line.
+   Quote graph line. quote-graph only writes the launch's data note when it is empty or already its own, so a note a
+   person wrote there shows as "No quote graph yet".
 5. **Convert.** Signups from X launches posted in the last 7 days (the 7-day number when there is one, else the latest)
    and the number of launches, against the goal.
 
-The first step that needs a person, else the first in progress, is named as the step holding it back.
+The first step that needs a person, else the first in progress, is named as the step holding it back. When Convert is
+short, its next action sends you back to Signal (more launches) or to the landing page and CTA, so the next lap starts
+from what this one showed. The card states the loop; a person turns it.
+
+One card a day: a re-run on the same day prints the card and posts nothing.
 
 ## Where the card goes
 

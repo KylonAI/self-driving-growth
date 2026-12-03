@@ -118,7 +118,7 @@ import { proxy } from '@kylon/workflow-sdk';
 
 const MODEL = '__MODEL__'; // a Claude model for short writing, for example a current Sonnet
 // Up to six angles for this team's launches, in the order Angle 1 to Angle 6 of the `qt_angle` field. Each is one line a
-// partner can say in their own words, e.g. 'what they would hand off first', 'a before and after from their own week'.
+// partner can say in their own words, e.g. 'what they would hand off first', 'the one task they stopped doing by hand'.
 const ANGLES: string[] = __QT_ANGLES__;
 const DAYS_BEFORE = 7;          // launches up to 7 days ahead are prepared
 const DAYS_AFTER = 2;           // and up to 2 days after they went out

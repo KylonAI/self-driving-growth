@@ -358,7 +358,7 @@ async function instagramOfficial(c: Competitor, username: string): Promise<Item[
   const out: Item[] = [];
   for (const p of posts) {
     const at = iso(p?.taken_at ?? p?.takenAt);
-    const owner = String(p?.owner ?? username).replace(/^@/, '');
+    const owner = String(p?.owner?.username ?? (typeof p?.owner === 'string' ? p.owner : username)).replace(/^@/, '');
     const url = p?.url || (p?.code ? `https://www.instagram.com/p/${p.code}/` : '');
     if (!fresh(at) || !url) continue;
     const text = String(p?.caption ?? '');
