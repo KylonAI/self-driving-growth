@@ -14,6 +14,7 @@ One desk holds every creator from candidate to live video. Each creator has one 
    - `channel-precheck.ts`: hourly, the free fake-views pre-check on new candidates. See `references/channel-checks.md`.
    - `reply-sync.ts`: every 30 minutes, creator replies from the outreach mailbox onto the desk and into each creator's thread. See `references/replies-and-follow-ups.md`.
    - `follow-ups-and-todo.ts`: weekday mornings, the to-do card and the follow-up lines. See `references/replies-and-follow-ups.md`.
+   - `account-map.ts` (optional): daily, who the team's seed accounts follow on X, kept as a map with tiers and ties in an Account map Database App. See `references/account-map.md`.
 3. The prompts in `prompts/` for the agent's drafting and reporting work: `discovery.md`, `first-email.md`, `follow-up-email.md`, `counter-email.md`, `post-metrics.md`, `ugc-weekly-report.md`, `ugc-approval-email.md`.
 4. How to judge fit and price: `references/fit-and-sourcing.md`, `references/negotiation.md`.
 5. Optional, reach on your list: `code/scripts/list_reach.py` counts how many accounts on the team's own target list follow each candidate. See `references/list-reach.md`. The list is the team's; it stays in their workspace and is never committed.
@@ -33,4 +34,5 @@ Then create the App, save each Automation with `DRY_RUN = true`, run it once, sh
 - Nothing is sent. Emails are drafts in the sender's own mailbox; a person presses Send.
 - Automations never set `round_no` or `decision`, and never move a creator back. Logging a reply moves `sent` to `replied` or `quoted` (the desk's own rule for every reply); every other status is the owner's call, under Today.
 - Each mail message is handled once: its id is stored with the activity, so a rerun after a failure does not log it again.
+- The seed list and the account map stay in the team's workspace App; messages about them carry counts only, never handles.
 - Paying creators, payee details and payouts are not part of this module.
