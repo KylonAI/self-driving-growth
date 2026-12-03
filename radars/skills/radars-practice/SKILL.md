@@ -1,6 +1,6 @@
 ---
 name: radars-practice
-description: Set up a team's radars on public data, each posting only when something new is worth acting on. A daily competitor feed (LinkedIn, TikTok, YouTube and X posts from competitors, their founders and creators who mention them, classified and summarised in one digest), an hourly X viral-signal radar for posts in your category that are starting to spread (with ways to respond), and a model release radar that opens one message per new model with first-party evidence and updates it as it is confirmed. Includes prompts for a viral-post teardown and a short-video hook radar. Use when a team wants to know what competitors and their category are doing without reading every feed, or asks how a competitor's post went viral.
+description: Set up a team's radars on public data, each posting only when something new is worth acting on. A daily competitor feed (LinkedIn, TikTok, YouTube, X and Instagram posts from competitors, their founders and creators who mention them, plus Reddit posts that name them, classified and summarised in one digest), an hourly X signal radar for posts in your category that are starting to spread (with ways to respond), and a model release radar that opens one message per new model with first-party evidence and updates it as it is confirmed. Includes prompts for a teardown of a post that spread fast and a short-video hook radar. Use when a team wants to know what competitors and their category are doing without reading every feed, or asks how a competitor's post spread so fast.
 ---
 
 # Radars
@@ -24,7 +24,7 @@ Related templates that live in KylonAI/self-driving-business and are not repeate
 
 Ask one thing at a time and build nothing until the team says yes:
 1. The Room each radar posts in (one Room for all three is fine).
-2. Competitors: name, website, LinkedIn company page, founders' LinkedIn profiles, official X, TikTok and YouTube accounts, and the product names creators would use.
+2. Competitors: name, website, LinkedIn company page, founders' LinkedIn profiles, official X, TikTok, YouTube and Instagram accounts, any subreddits to limit Reddit to, and the product names creators would use.
 3. The category in plain words and the search phrases for X signals.
 4. The model labs worth watching and their official sources (blog, changelog, docs, official X account).
 Then save each Automation as shipped (`DRY_RUN = true`), run it once, show the log, switch `DRY_RUN` to `false` and schedule it.

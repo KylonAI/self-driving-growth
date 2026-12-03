@@ -2,7 +2,7 @@
 
 Know what competitors and your category are doing without reading every feed. Each radar reads public data and posts only when something is new.
 
-- **A daily competitor digest.** New posts from competitors' LinkedIn pages and founders, their TikTok, YouTube and X accounts, and creators who mention them, sorted into what to watch, by platform, creators and UGC, and what you could borrow, each linked to the source.
+- **A daily competitor digest.** New posts from competitors' LinkedIn pages and founders, their TikTok, YouTube, X and Instagram accounts, creators who mention them and Reddit posts that name them, sorted into what to watch, by platform, creators and UGC, Reddit, and what you could borrow, each linked to the source.
 - **X posts starting to spread in your category.** An hourly check for posts that are moving faster than their author's normal, with the numbers and one or two ways your team could respond.
 - **New model releases, once.** One message per new model when there is first-party evidence, updated as it is confirmed, becomes available or gets attention. Rumours and leaks never count.
 
@@ -18,7 +18,7 @@ Automation templates (`skills/radars-practice/code/automations/`):
 
 | Template | Schedule | Reads | Writes |
 | --- | --- | --- | --- |
-| `competitor-feed.ts` | Daily | Public LinkedIn, TikTok, YouTube and X posts | One digest message when there is something new |
+| `competitor-feed.ts` | Daily | Public LinkedIn, TikTok, YouTube, X, Instagram and Reddit posts | One digest message when there is something new |
 | `x-viral-signals.ts` | Hourly | Public X posts and their authors' recent posts | One message per run with up to 4 cards, one per signal worth reacting to; nothing when there is none |
 | `model-release-radar.ts` | Every 30 minutes | Official blogs, changelogs, docs and accounts of the labs you list | One message per release, short updates on the same release |
 
@@ -41,6 +41,7 @@ Already open-sourced elsewhere, not repeated here: the Meta ads [competitor rada
 | `model-release-radar.ts` | Dry runs on the real official sources of 5 labs, writing nothing | 11 sources, 636 items, 0 errors, 0 releases on that day (a false positive from a demo post was found and fixed with a rule); from an edited saved state it produced one new-release message and one update line; with a source missing from the saved state, its 20 undated model ids were recorded as a baseline, not judged |
 | `cleanModelText` (shared helper) | Throwaway unit cases: URLs, bare domains, markdown links, autolinks, emails, IPs, mentions, allowed handle and own URL, file names such as skill.md | All pass |
 | Model-text cleaner (links only from code) | Throwaway checks during packaging (not shipped in the repo) | 22 of 22: URLs, bare domains, markdown links, emails, IPs and mentions removed; known file names such as SKILL.md and setup.py kept; planted name.md and name.py domains removed |
+| Instagram and Reddit sources in `competitor-feed.ts` (added later) | Strict TypeScript check; the parsing was checked by hand against saved real responses from the same data endpoints (an official Instagram account's posts, an Instagram Reels search, a Reddit post search) | Pass. Not yet run end to end: the 3-competitor dry run above was before these sources were added |
 | Not tested | A first run with no history (X signals need a few runs of author history before the "faster than usual" test can fire); the two prompts have not been run from this package | |
 
 ## Not included
