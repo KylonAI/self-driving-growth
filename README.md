@@ -6,9 +6,9 @@ Marketing and growth workflows that run by themselves, packaged so an agent can 
 
 Watch the [40-second intro on YouTube](https://www.youtube.com/watch?v=FNjnuA3VtfU).
 
-See how it runs at Kylon: [kylon.link/gh-sdgrowth](https://kylon.link/gh-sdgrowth)
+See how it runs at Kylon: [kylon.io/use-cases/self-driving-growth](https://kylon.io/use-cases/self-driving-growth)
 
-This is the growth layer we run at [Kylon](https://kylon.link/gh-sdgrowth): planning and following up launches, finding and checking creators, watching competitors and trends, keeping search and AI answers healthy, sending conversions back to ad platforms, and reporting on all of it. Each folder is one module: the Skills an agent installs, Automation templates, prompts and a plain account of what has been tested and what has only been type checked. People stay in charge where it matters: agents draft and check, a person approves and sends.
+This is the growth layer we run at [Kylon](https://kylon.io/use-cases/self-driving-growth): planning and following up launches, finding and checking creators, watching competitors and trends, keeping search and AI answers healthy, sending conversions back to ad platforms, and reporting on all of it. Each folder is one module: the Skills an agent installs, Automation templates, prompts and a plain account of what has been tested and what has only been type checked. People stay in charge where it matters: agents draft and check, a person approves and sends.
 
 It is written for growth teams setting this up for themselves and for agencies who run it for clients. Nothing here holds real customer data, ids or keys; every company, account and address in the docs is made up.
 
@@ -50,7 +50,7 @@ Related: [KylonAI/self-driving-business](https://github.com/KylonAI/self-driving
 
 ## Bring Antigravity CLI (`agy`) or your own coding agent
 
-Every workflow in this repository works with hosted Kylon agents and with local CLI agents you already run, including [Google Antigravity CLI (`agy`)](https://kylon.io/bring-your-own-agent/antigravity-cli), Claude Code, and Codex. Connect your local agent through `Invite your agent` to keep your local files and provider subscription on your machine while teammates @mention and approve its work in shared Kylon rooms. See the [Antigravity CLI setup docs](https://docs.kylon.io/agents/antigravity-cli).
+Every workflow in this repository works with hosted Kylon agents and with local CLI agents you already run, including [Google Antigravity CLI (`agy`)](https://kylon.io/bring-your-own-agent/antigravity-cli), Claude Code, and Codex. Connect your local agent through `Invite your agent` to keep your local files and provider subscription on your machine while teammates @mention and approve its work in shared Kylon rooms. See the [Antigravity CLI setup docs](https://docs.kylon.io/agents/antigravity-cli), [Bring Your Own Agent](https://kylon.io/bring-your-own-agent), and [Kylon built-in tools](https://kylon.io/product/tools).
 
 ## Contributing
 
