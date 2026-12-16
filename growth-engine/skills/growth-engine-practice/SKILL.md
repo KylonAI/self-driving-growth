@@ -27,9 +27,10 @@ The loop card: `code/automations/growth-engine-loop.ts`. See `references/engine-
 4. `partner-quote-kit.ts` and `quote-graph.ts` from `launch-and-content` (Spread and Amplify).
 5. `growth-engine-loop.ts` from this skill, with the goal filled in.
 
-Each template is saved as TypeScript with every `__PLACEHOLDER__` filled and ships with `DRY_RUN = true`. Run each once,
-show the log, then switch it off and schedule it. A step that is not set up shows as Not set up on the card; the loop
-still runs.
+Each template is saved as TypeScript with every `__PLACEHOLDER__` filled and ships with `DRY_RUN = true`. Before each
+dry run, ask the team first: say what it will read and about how long it will take. After it runs, show what it read
+and what it would have written or posted. Switch `DRY_RUN` off and schedule it only after the team approves. A step
+that is not set up shows as Not set up on the card; the loop still runs.
 
 ## Setting it up for a team
 

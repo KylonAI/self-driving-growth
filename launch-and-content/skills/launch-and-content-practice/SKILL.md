@@ -29,7 +29,7 @@ Ask one thing at a time and build nothing until the team says yes:
 4. Product analytics for signups (PostHog in the template): host, project, a read-only key, the event that marks a signup and the one that marks activation, and the team's own email domains to leave out.
 5. Recurring series, if any: name, owner, type, account.
 6. If paid partners quote launches: the six quote angles the team uses (Angle 1 to Angle 6).
-Then create the App, save each Automation with `DRY_RUN = true`, run each once, show the logs, switch `DRY_RUN` off and schedule it.
+Then create the App and save each Automation with `DRY_RUN = true`. Before each dry run, ask the team first: say what it will read and about how long it will take. After it runs, show what it read and what it would have written or posted. Switch `DRY_RUN` off and schedule it only after the team approves.
 
 ## Rules the templates keep
 
