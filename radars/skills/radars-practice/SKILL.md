@@ -27,7 +27,7 @@ Ask one thing at a time and build nothing until the team says yes:
 2. Competitors: name, website, LinkedIn company page, founders' LinkedIn profiles, official X, TikTok, YouTube and Instagram accounts, any subreddits to limit Reddit to, and the product names creators would use.
 3. The category in plain words and the search phrases for X signals.
 4. The model labs worth watching and their official sources (blog, changelog, docs, official X account).
-Then save each Automation as shipped (`DRY_RUN = true`), run it once, show the log, switch `DRY_RUN` to `false` and schedule it.
+Then save each Automation as shipped (`DRY_RUN = true`). Before each dry run, ask the team first: say what it will read and about how long it will take. After it runs, show what it read and what it would have written or posted. Switch `DRY_RUN` to `false` and schedule it only after the team approves.
 
 ## Rules the templates keep
 

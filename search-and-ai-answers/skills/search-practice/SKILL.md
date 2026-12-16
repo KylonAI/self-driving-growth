@@ -7,7 +7,7 @@ description: Keep a site visible in search engines and AI answers and catch it w
 
 ## What to install
 
-The Automations in `code/automations/`, each saved as TypeScript with every `__PLACEHOLDER__` filled. They ship with `DRY_RUN = true`: run once, read the log, then switch it off and schedule it.
+The Automations in `code/automations/`, each saved as TypeScript with every `__PLACEHOLDER__` filled. They ship with `DRY_RUN = true`. Before each dry run, ask the team first: say what it will read and about how long it will take. After it runs, show what it read and what it would have written or posted. Switch `DRY_RUN` off and schedule it only after the team approves.
 - `indexnow-push.ts`: daily IndexNow submission of new, changed and removed pages. See `references/indexnow-push.md`.
 - `site-health-daily.ts`: daily check that posts only when something is broken. See `references/site-health.md` (it also has the weekly checklist).
 - `competitor-keywords.ts`: competitor search demand and a page plan for approval. See `references/competitor-keywords.md`.

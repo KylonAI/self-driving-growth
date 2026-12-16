@@ -7,7 +7,7 @@ description: Close the loop between ad platforms and what happens in the product
 
 ## What to install
 
-The Automations in `code/automations/`, each saved as TypeScript with every `__PLACEHOLDER__` filled. They ship with `DRY_RUN = true`: run once, read the log, then switch it off and schedule it.
+The Automations in `code/automations/`, each saved as TypeScript with every `__PLACEHOLDER__` filled. They ship with `DRY_RUN = true`. Before each dry run, ask the team first: say what it will read and about how long it will take. After it runs, show what it read and what it would have written or posted. Switch `DRY_RUN` off and schedule it only after the team approves.
 - `meta-conversions.ts`: hourly, conversions to the Meta Conversions API. See `references/meta-conversions.md`.
 - `meta-feed-health.ts`: daily, are the events reaching Meta. See `references/meta-feed-health.md`.
 - `google-offline-conversions.ts`: daily, click conversions to Google Ads. See `references/google-offline-conversions.md`.

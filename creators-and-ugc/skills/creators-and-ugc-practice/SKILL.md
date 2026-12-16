@@ -27,7 +27,7 @@ Ask one thing at a time and build nothing until the team says yes:
 3. The outreach mailbox (a Gmail Connection the owner authorises) and the team's own email domains.
 4. The target price per 1,000 views (default $200), any currencies creators quote in, and the desk's time zone (`DESK_TIMEZONE` on the App, for example America/New_York; UTC if unset).
 5. Optional: whether they keep a target list for reach on your list, where it lives in their workspace, and whose X API token fetches the follow data. Never ask them to paste the list into a shared Room.
-Then create the App, save each Automation with `DRY_RUN = true`, run it once, show the log, switch `DRY_RUN` off and schedule it.
+Then create the App and save each Automation with `DRY_RUN = true`. Before each dry run, ask the team first: say what it will read and about how long it will take. After it runs, show what it read and what it would have written or posted. Switch `DRY_RUN` off and schedule it only after the team approves.
 
 ## Rules the templates keep
 
