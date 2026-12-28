@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Creator list script tests
+        run: python3 -m unittest discover -s creators-and-ugc/skills/creators-and-ugc-practice/code/scripts -v
+
+  app-template:
+    name: app (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: deal-desk
+            path: creators-and-ugc/skills/deal-desk-template-source
+          - name: launch-calendar
+            path: launch-and-content/skills/launch-calendar-template-source
+    defaults:
+      run:
+        working-directory: ${{ matrix.path }}
+    env:
+      KYLON_TEMPLATE_ALLOW_APP_ID_PLACEHOLDER: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ${{ matrix.path }}/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: ${{ matrix.path }}/pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: App tests
+        run: pnpm test
+      # `pnpm test` does not reach lib/time/adapters, so run the time tests on their own.
+      - name: Time tests
+        run: pnpm test:time
+      - name: Contracts and typecheck
+        run: pnpm validate:push
