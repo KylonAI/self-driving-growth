@@ -48,6 +48,14 @@ Related: [KylonAI/self-driving-business](https://github.com/KylonAI/self-driving
 2. Add the folders under its `skills/` as workspace skills in Kylon (or point your own agent, such as Claude Code or Codex, at them).
 3. In the Room where the work should happen, ask the agent to set it up with that skill. It asks for your accounts and rules one at a time and builds nothing until you approve.
 
+**Using Claude Code or Codex?** Install the Skills with one command:
+
+```bash
+npx skills add KylonAI/self-driving-growth
+```
+
+Your agent also needs a Kylon workspace to build in. If it isn't connected to one yet, tell it: "Read https://kylon.io/SKILL.md and connect me to Kylon."
+
 ## Bring Antigravity CLI (`agy`) or your own coding agent
 
 Every workflow in this repository works with hosted Kylon agents and with local CLI agents you already run, including [Google Antigravity CLI (`agy`)](https://kylon.io/bring-your-own-agent/antigravity-cli), Claude Code, and Codex. Connect your local agent through `Invite your agent` to keep your local files and provider subscription on your machine while teammates @mention and approve its work in shared Kylon rooms. See the [Antigravity CLI setup docs](https://docs.kylon.io/agents/antigravity-cli), [Bring Your Own Agent](https://kylon.io/bring-your-own-agent), and [Kylon built-in tools](https://kylon.io/product/tools).
